@@ -1,0 +1,1368 @@
+import {
+  classifyAsset,
+  extractFluidSuiTvl,
+  isMainMarketPool,
+  joinMerklToFluidUsdc,
+  naviAmountUsd,
+  protocolIdFromYieldsProject,
+  seriesDeltaPct,
+  wormholeSuiNetFlow,
+  YIELDS_PROJECTS,
+} from "./integrity";
+import { metric, pctDelta, unavailable, worstProvenance } from "./metrics";
+import { scoreDecisionEngine, type DecisionInputs } from "./decision-engine";
+import { formatEt } from "./time";
+import type { FetchBundle, LlamaProtocol, YieldPool } from "./fetch-bundle";
+import type {
+  DashboardPayload,
+  PoolRow,
+  ProtocolId,
+  ProtocolRow,
+  Provenance,
+  SectionResult,
+  SourceHealth,
+  SubsidyCampaign,
+  SuiMacroData,
+  UserCountMatrix,
+} from "./types";
+import { ENDPOINTS } from "./endpoints";
+
+const PROTOCOL_META: Record<ProtocolId, { name: string; slug: string }> = {
+  navi: { name: "NAVI Protocol", slug: "navi-lending" },
+  suilend: { name: "Suilend", slug: "suilend" },
+  fluid: { name: "Fluid (Sui)", slug: "fluid-lending" },
+  current: { name: "Current Finance", slug: "current-lending" },
+};
+
+function isoNow(ms = Date.now()): string {
+  return new Date(ms).toISOString();
+}
+
+function overviewValue(
+  overview: FetchBundle["fees"],
+  slug: string,
+  field: "total24h" | "total7d" | "total30d",
+): number | null {
+  if (!overview.ok) return null;
+  const hit = overview.data.protocols?.find((p) => p.slug === slug);
+  const v = hit?.[field];
+  return typeof v === "number" ? v : null;
+}
+
+function llamaSeries(
+  protocol: LlamaProtocol | undefined,
+  key: string,
+): Array<{ date: number; totalLiquidityUSD: number }> {
+  return protocol?.chainTvls?.[key]?.tvl ?? [];
+}
+
+function llamaCurrent(protocol: LlamaProtocol | undefined, key: string): number | null {
+  const v = protocol?.currentChainTvls?.[key];
+  return typeof v === "number" ? v : null;
+}
+
+function histDelta(
+  series: Array<{ date: number; tvl: number }>,
+  days: number,
+): number | null {
+  if (series.length < 2) return null;
+  const latest = series[series.length - 1];
+  const target = latest.date - days * 86400;
+  let best = series[0];
+  let bestDiff = Infinity;
+  for (const p of series) {
+    const d = Math.abs(p.date - target);
+    if (d < bestDiff) {
+      best = p;
+      bestDiff = d;
+    }
+  }
+  if (bestDiff > 3 * 86400 || best.tvl === 0) return null;
+  return ((latest.tvl - best.tvl) / best.tvl) * 100;
+}
+
+function stableDelta(
+  series: Array<{ date: string | number; totalCirculatingUSD?: { peggedUSD?: number } }>,
+  days: number,
+): { latest: number | null; prev: number | null; pct: number | null; usd: number | null } {
+  if (!series.length) return { latest: null, prev: null, pct: null, usd: null };
+  const latestVal = series[series.length - 1]?.totalCirculatingUSD?.peggedUSD ?? null;
+  const latestDate = Number(series[series.length - 1]?.date);
+  const target = latestDate - days * 86400;
+  let best = series[0];
+  let bestDiff = Infinity;
+  for (const p of series) {
+    const d = Math.abs(Number(p.date) - target);
+    if (d < bestDiff) {
+      best = p;
+      bestDiff = d;
+    }
+  }
+  const prev = best?.totalCirculatingUSD?.peggedUSD ?? null;
+  return {
+    latest: latestVal,
+    prev,
+    pct: pctDelta(latestVal, prev),
+    usd: latestVal !== null && prev !== null ? latestVal - prev : null,
+  };
+}
+
+function section<T>(
+  data: T | null,
+  fetchedAt: string,
+  latencyMs: number,
+  source: string,
+  warnings: string[],
+  error?: string,
+): SectionResult<T> {
+  if (data === null) {
+    return {
+      status: "error",
+      data: null,
+      fetchedAt,
+      latencyMs,
+      source,
+      warnings,
+      error: error ?? "Section unavailable",
+    };
+  }
+  return {
+    status: warnings.length ? "degraded" : "ok",
+    data,
+    fetchedAt,
+    latencyMs,
+    source,
+    warnings: warnings.length ? warnings : undefined,
+  };
+}
+
+function merklProtocolId(id: string | undefined): ProtocolId | "unknown" {
+  const v = (id ?? "").toLowerCase();
+  if (v.includes("fluid")) return "fluid";
+  if (v.includes("navi")) return "navi";
+  if (v.includes("suilend")) return "suilend";
+  if (v.includes("current")) return "current";
+  return "unknown";
+}
+
+export function buildDashboardPayload(
+  bundle: FetchBundle,
+  trigger: "manual" | "auto" | "initial",
+): DashboardPayload {
+  const nowIso = isoNow();
+  const fetchedAt = nowIso;
+  const warningsMacro: string[] = [
+    "DefiLlama Bridges API unavailable (503) — showing Wormhole + Aggregator fallback",
+  ];
+  const warningsProtocols: string[] = [];
+  const warningsSubs: string[] = [];
+  const warningsPools: string[] = [];
+  const warningsUsers: string[] = [];
+
+  const suiChain = bundle.chains.ok
+    ? bundle.chains.data.find((c) => c.name === "Sui")
+    : undefined;
+  const chainTvl = suiChain?.tvl ?? null;
+  const hist = bundle.historicalChainTvl.ok ? bundle.historicalChainTvl.data : [];
+  const stables = bundle.stablecoins.ok ? bundle.stablecoins.data : [];
+  const stable = stableDelta(stables, 30);
+  const bridgedLatest = stables.at(-1)?.totalBridgedToUSD?.peggedUSD ?? null;
+  const bridgedPrev = (() => {
+    if (!stables.length) return null;
+    const latestDate = Number(stables[stables.length - 1].date);
+    const target = latestDate - 30 * 86400;
+    let best = stables[0];
+    let bestDiff = Infinity;
+    for (const p of stables) {
+      const d = Math.abs(Number(p.date) - target);
+      if (d < bestDiff) {
+        best = p;
+        bestDiff = d;
+      }
+    }
+    return best.totalBridgedToUSD?.peggedUSD ?? null;
+  })();
+
+  const worm7 = bundle.wormhole7d.ok
+    ? wormholeSuiNetFlow(bundle.wormhole7d.data)
+    : null;
+  const worm30 = bundle.wormhole30d.ok
+    ? wormholeSuiNetFlow(bundle.wormhole30d.data)
+    : null;
+  if (!bundle.wormhole7d.ok) warningsMacro.push(`Wormhole 7d: ${bundle.wormhole7d.error}`);
+  if (!bundle.wormhole30d.ok) warningsMacro.push(`Wormhole 30d: ${bundle.wormhole30d.error}`);
+  if (!bundle.bridgeAggregators.ok) {
+    warningsMacro.push(`Bridge aggregators: ${bundle.bridgeAggregators.error}`);
+  }
+
+  const price = bundle.suiPrice.ok
+    ? bundle.suiPrice.data.coins["coingecko:sui"]?.price ?? null
+    : null;
+  const pct1d = bundle.suiPct1d.ok
+    ? bundle.suiPct1d.data.coins["coingecko:sui"] ?? null
+    : null;
+  const pct7d = bundle.suiPct7d.ok
+    ? bundle.suiPct7d.data.coins["coingecko:sui"] ?? null
+    : null;
+
+  const macroLatency = Math.max(
+    bundle.chains.latencyMs,
+    bundle.historicalChainTvl.latencyMs,
+    bundle.stablecoins.latencyMs,
+    bundle.dexs.latencyMs,
+    bundle.suiPrice.latencyMs,
+    bundle.wormhole7d.latencyMs,
+  );
+
+  const macro: SuiMacroData | null =
+    chainTvl === null && !bundle.stablecoins.ok && !bundle.suiPrice.ok
+      ? null
+      : {
+          chain_tvl_usd: metric(chainTvl, "usd", "live", "defillama", fetchedAt, {
+            reason: "Sui chain TVL missing",
+          }),
+          chain_tvl_7d_pct: metric(histDelta(hist, 7), "pct", "live", "defillama", fetchedAt, {
+            reason: "7d chain TVL history unavailable",
+          }),
+          chain_tvl_30d_pct: metric(histDelta(hist, 30), "pct", "live", "defillama", fetchedAt, {
+            reason: "30d chain TVL history unavailable",
+          }),
+          stablecoin_supply_usd: metric(
+            stable.latest,
+            "usd",
+            "live",
+            "defillama",
+            fetchedAt,
+            { reason: "Stablecoin supply unavailable" },
+          ),
+          stablecoin_30d_pct: metric(stable.pct, "pct", "live", "defillama", fetchedAt, {
+            reason: "Stablecoin 30d delta unavailable",
+          }),
+          stablecoin_30d_usd_delta: metric(stable.usd, "usd", "live", "defillama", fetchedAt, {
+            reason: "Stablecoin 30d USD delta unavailable",
+          }),
+          net_bridge_flow_7d_usd: metric(
+            worm7?.net ?? null,
+            "usd",
+            "estimated",
+            "wormhole",
+            fetchedAt,
+            {
+              method: "Wormhole-only bridge flow",
+              reason: "Wormhole 7d flow unavailable",
+            },
+          ),
+          net_bridge_flow_30d_usd: metric(
+            worm30?.net ?? null,
+            "usd",
+            "estimated",
+            "wormhole",
+            fetchedAt,
+            {
+              method: "Wormhole-only bridge flow",
+              reason: "Wormhole 30d flow unavailable",
+            },
+          ),
+          wormhole_in_7d_usd: metric(worm7?.inbound ?? null, "usd", "estimated", "wormhole", fetchedAt, {
+            method: "Wormhole-only inbound",
+            reason: "Wormhole inbound unavailable",
+          }),
+          wormhole_out_7d_usd: metric(worm7?.outbound ?? null, "usd", "estimated", "wormhole", fetchedAt, {
+            method: "Wormhole-only outbound",
+            reason: "Wormhole outbound unavailable",
+          }),
+          bridge_aggregator_volume_7d_usd: metric(
+            bundle.bridgeAggregators.ok ? bundle.bridgeAggregators.data.total7d ?? null : null,
+            "usd",
+            "live",
+            "defillama",
+            fetchedAt,
+            { reason: "Bridge aggregator 7d volume unavailable" },
+          ),
+          bridge_aggregator_volume_30d_usd: metric(
+            bundle.bridgeAggregators.ok ? bundle.bridgeAggregators.data.total30d ?? null : null,
+            "usd",
+            "live",
+            "defillama",
+            fetchedAt,
+            { reason: "Bridge aggregator 30d volume unavailable" },
+          ),
+          bridged_stablecoin_usd: metric(
+            bridgedLatest,
+            "usd",
+            "live",
+            "defillama",
+            fetchedAt,
+            { reason: "Bridged stablecoin stock unavailable" },
+          ),
+          bridged_stablecoin_30d_pct: metric(
+            pctDelta(bridgedLatest, bridgedPrev),
+            "pct",
+            "live",
+            "defillama",
+            fetchedAt,
+            { reason: "Bridged stablecoin 30d delta unavailable" },
+          ),
+          sui_price_usd: metric(price, "usd", "live", "defillama", fetchedAt, {
+            reason: "SUI price unavailable",
+          }),
+          sui_price_24h_pct: metric(pct1d, "pct", "live", "defillama", fetchedAt, {
+            reason: "SUI 24h change unavailable",
+          }),
+          sui_price_7d_pct: metric(pct7d, "pct", "live", "defillama", fetchedAt, {
+            reason: "SUI 7d change unavailable",
+          }),
+          dex_volume_24h_usd: metric(
+            bundle.dexs.ok ? bundle.dexs.data.total24h ?? null : null,
+            "usd",
+            "live",
+            "defillama",
+            fetchedAt,
+            { reason: "DEX volume unavailable" },
+          ),
+          dex_volume_7d_pct: metric(
+            bundle.dexs.ok ? bundle.dexs.data.change_7d ?? null : null,
+            "pct",
+            "live",
+            "defillama",
+            fetchedAt,
+            { reason: "DEX 7d change unavailable" },
+          ),
+          series: {
+            stablecoin_supply: stables.slice(-120).map((p) => ({
+              date: Number(p.date),
+              value: p.totalCirculatingUSD?.peggedUSD ?? 0,
+            })),
+            net_bridge_flow: [],
+            chain_tvl: hist.slice(-120).map((p) => ({ date: p.date, value: p.tvl })),
+            sui_price: [],
+            bridged_stablecoin: stables.slice(-120).map((p) => ({
+              date: Number(p.date),
+              value: p.totalBridgedToUSD?.peggedUSD ?? 0,
+            })),
+          },
+        };
+
+  const merklOpps = bundle.merklOpportunities.ok ? bundle.merklOpportunities.data : [];
+  const merklCamps = bundle.merklCampaigns.ok ? bundle.merklCampaigns.data : [];
+  const fluidUsdcOpp = merklOpps.find(
+    (o) =>
+      (o.protocol?.id ?? "").toLowerCase() === "fluid" &&
+      /usdc/i.test(o.name),
+  );
+  const merklFluidApr =
+    typeof fluidUsdcOpp?.apr === "number"
+      ? fluidUsdcOpp.apr
+      : merklCamps.find((c) => c.type === "FLUID_SUI_LENDING")?.apr ?? null;
+
+  const campaigns: SubsidyCampaign[] = [];
+  if (bundle.merklCampaigns.ok) {
+    for (const camp of merklCamps) {
+      const opp = merklOpps.find((o) => o.id === camp.opportunityId);
+      const protocol_id = merklProtocolId(opp?.protocol?.id ?? camp.type);
+      const decimals =
+        camp.params?.decimalsRewardToken ?? camp.rewardToken?.decimals ?? 9;
+      const budget = Number(camp.amount) / 10 ** decimals;
+      const breakdown = opp?.rewardsRecord?.breakdowns?.[0];
+      const dailySui = breakdown?.amount
+        ? Number(breakdown.amount) / 10 ** (breakdown.token?.decimals ?? 9)
+        : null;
+      const dailyUsd =
+        typeof opp?.dailyRewards === "number"
+          ? opp.dailyRewards
+          : typeof camp.dailyRewards === "number"
+            ? camp.dailyRewards
+            : breakdown?.value ?? null;
+      const endIso = new Date(camp.endTimestamp * 1000).toISOString();
+      const startIso = new Date(camp.startTimestamp * 1000).toISOString();
+      const daysLeft = (camp.endTimestamp * 1000 - Date.now()) / 86400000;
+      const remainingSui =
+        dailySui !== null && daysLeft > 0 ? dailySui * daysLeft : daysLeft <= 0 ? 0 : null;
+      const rewardPrice = camp.rewardToken?.price ?? breakdown?.token?.price ?? price;
+      const incentiveApr = typeof opp?.apr === "number" ? opp.apr : camp.apr ?? null;
+      const target = camp.params?.symbolUnderlyingToken ?? camp.params?.symbolTargetToken ?? "—";
+      campaigns.push({
+        campaign_id: camp.campaignId,
+        protocol_id,
+        source: "merkl",
+        name: opp?.name ?? camp.type,
+        target_pool: target,
+        side:
+          camp.params?.distributionMethodParameters?.distributionSettings?.side === "borrow"
+            ? "borrow"
+            : "supply",
+        status: daysLeft > 0 ? "active" : "ended",
+        start_utc: startIso,
+        end_utc: endIso,
+        days_remaining: metric(daysLeft, "days", "live", "merkl", fetchedAt),
+        daily_burn_sui: metric(dailySui, "sui", dailySui === null ? "unavailable" : "live", "merkl", fetchedAt, {
+          reason: "Daily SUI burn missing from rewardsRecord",
+        }),
+        daily_burn_usd: metric(dailyUsd, "usd", dailyUsd === null ? "unavailable" : "live", "merkl", fetchedAt, {
+          reason: "Daily USD burn missing",
+        }),
+        total_budget_sui: metric(Number.isFinite(budget) ? budget : null, "sui", "live", "merkl", fetchedAt),
+        remaining_budget_sui: metric(
+          remainingSui,
+          "sui",
+          remainingSui === null ? "unavailable" : "estimated",
+          "derived",
+          fetchedAt,
+          { method: "daily SUI burn × days remaining (source does not report distributed-to-date)" },
+        ),
+        remaining_budget_usd: metric(
+          remainingSui !== null && rewardPrice ? remainingSui * rewardPrice : null,
+          "usd",
+          "estimated",
+          "derived",
+          fetchedAt,
+          { method: "remaining SUI × reward token price" },
+        ),
+        base_apr_pct: unavailable("pct", "defillama", "Joined on pool matrix"),
+        incentive_apr_pct: metric(incentiveApr, "pct", "live", "merkl", fetchedAt, {
+          reason: "Merkl APR unavailable",
+        }),
+        incentive_share_pct: unavailable("pct", "derived", "Computed after pool join"),
+        tvl_at_risk_usd: metric(opp?.tvl ?? null, "usd", "live", "merkl", fetchedAt, {
+          reason: "Opportunity TVL unavailable",
+        }),
+        subsidy_to_revenue_ratio: unavailable("ratio", "derived", "Computed after protocol revenue join"),
+        is_major: true,
+      });
+    }
+  } else {
+    warningsSubs.push(`Merkl campaigns: ${bundle.merklCampaigns.error}`);
+  }
+
+  const naviPoolUsers: Record<string, { depositors: number; borrowers: number }> = {};
+  if (bundle.graphqlPools.ok) {
+    for (const node of bundle.graphqlPools.data.data?.address?.dynamicFields?.nodes ?? []) {
+      const json = node.value?.json;
+      if (json?.id === undefined) continue;
+      naviPoolUsers[String(json.id)] = {
+        depositors: Number(json.supply_balance?.user_state?.size ?? NaN),
+        borrowers: Number(json.borrow_balance?.user_state?.size ?? NaN),
+      };
+    }
+  } else {
+    warningsUsers.push(`NAVI per-pool GraphQL: ${bundle.graphqlPools.error}`);
+  }
+
+  const naviActive = bundle.naviStats.ok ? bundle.naviStats.data.data?.userAmount ?? null : null;
+  const naviInteract = bundle.naviStats.ok
+    ? bundle.naviStats.data.data?.interactionUserAmount ?? null
+    : null;
+  const naviCumulative = bundle.graphqlUsers.ok
+    ? Number(
+        bundle.graphqlUsers.data.data?.naviStorage?.asMoveObject?.contents?.json?.user_info
+          ?.size ?? NaN,
+      )
+    : null;
+  const suilendObl = bundle.graphqlUsers.ok
+    ? Number(
+        bundle.graphqlUsers.data.data?.suilendMarket?.asMoveObject?.contents?.json?.obligations
+          ?.size ?? NaN,
+      )
+    : null;
+
+  const users: UserCountMatrix = {
+    navi_active_users: metric(
+      naviActive,
+      "count",
+      "live",
+      "navi_mcp",
+      fetchedAt,
+      { reason: "NAVI Open API userAmount unavailable" },
+    ),
+    navi_interacting_users: metric(
+      naviInteract,
+      "count",
+      "live",
+      "navi_mcp",
+      fetchedAt,
+      { reason: "NAVI interacting users unavailable" },
+    ),
+    navi_cumulative_onchain: metric(
+      Number.isFinite(naviCumulative as number) ? naviCumulative : null,
+      "count",
+      "live",
+      "sui_rpc",
+      fetchedAt,
+      {
+        method: "Cumulative historical addresses with a NAVI user_info table entry",
+        reason: "NAVI cumulative on-chain count unavailable",
+      },
+    ),
+    suilend_obligations: metric(
+      Number.isFinite(suilendObl as number) ? suilendObl : null,
+      "count",
+      "live",
+      "sui_rpc",
+      fetchedAt,
+      {
+        method: "Total Main Market obligations; obligations != unique wallets",
+        reason: "Suilend obligations unavailable",
+      },
+    ),
+    fluid_users: unavailable(
+      "count",
+      "protocol_api",
+      "Unavailable (no keyless public API)",
+      fetchedAt,
+    ),
+    current_users: unavailable(
+      "count",
+      "protocol_api",
+      "Unavailable (no keyless public API)",
+      fetchedAt,
+    ),
+    navi_pool_depositors: naviPoolUsers,
+  };
+
+  const yieldPools: YieldPool[] = bundle.yields.ok
+    ? bundle.yields.data.data.filter(
+        (p) =>
+          p.chain === "Sui" &&
+          (YIELDS_PROJECTS as readonly string[]).includes(p.project),
+      )
+    : [];
+  if (!bundle.yields.ok) warningsPools.push(`yields.llama.fi/pools: ${bundle.yields.error}`);
+  warningsPools.push(
+    "yields.llama.fi/poolsBorrow is paywalled (HTTP 402); competitor borrow APY is Unavailable",
+  );
+
+  const pools: PoolRow[] = [];
+
+  if (bundle.naviPools.ok) {
+    for (const pool of bundle.naviPools.data.data) {
+      const symbol = pool.token?.symbol ?? `id-${pool.id}`;
+      const supplied = naviAmountUsd(pool.totalSupplyAmount, pool.oracle?.price);
+      const borrowed = naviAmountUsd(pool.borrowedAmount, pool.oracle?.price);
+      const util =
+        supplied !== null && borrowed !== null && supplied > 0
+          ? (borrowed / supplied) * 100
+          : supplied === 0 && borrowed === 0
+            ? 0
+            : null;
+      const base = pool.supplyIncentiveApyInfo?.vaultApr
+        ? Number(pool.supplyIncentiveApyInfo.vaultApr)
+        : null;
+      const staking = pool.supplyIncentiveApyInfo?.stakingYieldApy
+        ? Number(pool.supplyIncentiveApyInfo.stakingYieldApy)
+        : 0;
+      const incentive = pool.supplyIncentiveApyInfo?.boostedApr
+        ? Number(pool.supplyIncentiveApyInfo.boostedApr)
+        : 0;
+      const basePlus = base === null ? null : base + (Number.isFinite(staking) ? staking : 0);
+      const total = basePlus === null ? null : basePlus + incentive;
+      const user = naviPoolUsers[String(pool.id)];
+      const depositors = user && Number.isFinite(user.depositors) ? user.depositors : null;
+      pools.push({
+        pool_id: `navi-${pool.id}`,
+        protocol_id: "navi",
+        asset_symbol: symbol,
+        asset_class: classifyAsset(symbol),
+        pool_label: `NAVI ${symbol}`,
+        pool_meta: null,
+        supplied_usd: metric(supplied, "usd", "live", "navi_mcp", fetchedAt, {
+          method: "totalSupplyAmount / 1e9 × oracle.price",
+          reason: "NAVI supplied USD unavailable",
+        }),
+        borrows_usd: metric(borrowed, "usd", "live", "navi_mcp", fetchedAt, {
+          method: "borrowedAmount / 1e9 × oracle.price",
+          reason: "NAVI borrowed USD unavailable",
+        }),
+        utilization_pct: metric(util, "pct", "estimated", "derived", fetchedAt, {
+          method: "borrowed ÷ supplied (NAVI native, 1e9 scaling)",
+          reason: "Utilization unavailable",
+        }),
+        base_supply_apy_pct: metric(basePlus, "pct", "live", "navi_mcp", fetchedAt, {
+          reason: "NAVI base supply APY unavailable",
+        }),
+        incentive_supply_apy_pct: metric(incentive, "pct", "live", "navi_mcp", fetchedAt),
+        total_supply_apy_pct: metric(total, "pct", "estimated", "derived", fetchedAt, {
+          method: "vaultApr + stakingYieldApy + boostedApr",
+        }),
+        base_borrow_apy_pct: metric(
+          pool.borrowIncentiveApyInfo?.vaultApr
+            ? Number(pool.borrowIncentiveApyInfo.vaultApr)
+            : null,
+          "pct",
+          "live",
+          "navi_mcp",
+          fetchedAt,
+          { reason: "NAVI borrow APY unavailable" },
+        ),
+        incentive_borrow_apy_pct: metric(
+          pool.borrowIncentiveApyInfo?.boostedApr
+            ? Number(pool.borrowIncentiveApyInfo.boostedApr)
+            : 0,
+          "pct",
+          "live",
+          "navi_mcp",
+          fetchedAt,
+        ),
+        subsidy_usd_per_day: unavailable("usd", "merkl", "No live NAVI Merkl campaign", fetchedAt),
+        users: {
+          value: depositors,
+          kind: depositors === null ? null : "cumulative",
+          provenance: depositors === null ? "unavailable" : "live",
+          source: "sui_rpc",
+          method:
+            "Cumulative on-chain accounts: distinct reserve user_state table entries (includes zeroed balances)",
+          reason: depositors === null ? "Per-pool GraphQL count unavailable" : null,
+          label: "Cumulative On-Chain Accounts",
+          borrowers: user && Number.isFinite(user.borrowers) ? user.borrowers : null,
+        },
+        provenance: "live",
+      });
+    }
+  } else {
+    warningsPools.push(`NAVI Open API pools: ${bundle.naviPools.error}`);
+  }
+
+  for (const yp of yieldPools) {
+    const protocolId = protocolIdFromYieldsProject(yp.project);
+    if (!protocolId || protocolId === "navi") continue;
+    if (!isMainMarketPool(protocolId, yp.poolMeta)) continue;
+    const joined = joinMerklToFluidUsdc(yp, merklFluidApr);
+    const incentive = joined.incentiveApy;
+    const total = joined.totalApy;
+    const dailySubsidy =
+      protocolId === "fluid" && yp.symbol.toUpperCase() === "USDC"
+        ? fluidUsdcOpp?.dailyRewards ?? null
+        : yp.apyReward && yp.apyReward > 0
+          ? null
+          : 0;
+    pools.push({
+      pool_id: yp.pool,
+      protocol_id: protocolId,
+      asset_symbol: yp.symbol,
+      asset_class: classifyAsset(yp.symbol),
+      pool_label: `${PROTOCOL_META[protocolId].name} ${yp.symbol}`,
+      pool_meta: yp.poolMeta,
+      supplied_usd: metric(yp.tvlUsd, "usd", "live", "defillama", fetchedAt, {
+        reason: "Pool TVL unavailable",
+      }),
+      borrows_usd: unavailable(
+        "usd",
+        "defillama",
+        "Per-pool borrows unavailable on keyless yields API",
+        fetchedAt,
+      ),
+      utilization_pct: unavailable(
+        "pct",
+        "defillama",
+        "Per-pool utilization unavailable without keyless borrow amounts",
+        fetchedAt,
+      ),
+      base_supply_apy_pct: metric(joined.baseApy, "pct", "live", "defillama", fetchedAt, {
+        reason: "Base APY unavailable",
+      }),
+      incentive_supply_apy_pct: metric(
+        incentive,
+        "pct",
+        joined.joinedMerkl ? "estimated" : "live",
+        joined.joinedMerkl ? "derived" : "defillama",
+        fetchedAt,
+        {
+          method: joined.joinedMerkl
+            ? "DefiLlama apyReward replaced with Merkl FLUID_SUI_LENDING APR"
+            : undefined,
+        },
+      ),
+      total_supply_apy_pct: metric(
+        total,
+        "pct",
+        joined.joinedMerkl ? "estimated" : "live",
+        "derived",
+        fetchedAt,
+        { method: "Base APY + Incentive APY" },
+      ),
+      base_borrow_apy_pct: unavailable(
+        "pct",
+        "defillama",
+        "poolsBorrow paywalled (HTTP 402); no keyless competitor borrow APY",
+        fetchedAt,
+      ),
+      incentive_borrow_apy_pct: unavailable(
+        "pct",
+        "defillama",
+        "No keyless competitor borrow incentive APY",
+        fetchedAt,
+      ),
+      subsidy_usd_per_day: metric(
+        dailySubsidy,
+        "usd",
+        dailySubsidy === null ? "unavailable" : "live",
+        dailySubsidy && protocolId === "fluid" ? "merkl" : "defillama",
+        fetchedAt,
+        {
+          reason:
+            dailySubsidy === null
+              ? "Pool-level daily subsidy not reported; protocol campaigns listed in War Room"
+              : undefined,
+        },
+      ),
+      users: {
+        value: null,
+        kind: null,
+        provenance: "unavailable",
+        source: "protocol_api",
+        method: null,
+        reason:
+          protocolId === "suilend"
+            ? "Unavailable (no keyless public API); protocol-level obligations are not per-pool users"
+            : "Unavailable (no keyless public API)",
+        label: "Users",
+      },
+      provenance: worstProvenance([
+        "live",
+        joined.joinedMerkl ? "estimated" : "live",
+      ]),
+    });
+  }
+
+  // Attach base APR onto Fluid USDC campaign after pool join
+  const fluidUsdcPool = pools.find(
+    (p) => p.protocol_id === "fluid" && p.asset_symbol.toUpperCase() === "USDC",
+  );
+  for (const c of campaigns) {
+    if (c.protocol_id === "fluid" && /usdc/i.test(c.target_pool) && fluidUsdcPool) {
+      c.base_apr_pct = fluidUsdcPool.base_supply_apy_pct;
+      c.incentive_apr_pct = fluidUsdcPool.incentive_supply_apy_pct;
+      if (
+        fluidUsdcPool.base_supply_apy_pct.value !== null &&
+        fluidUsdcPool.incentive_supply_apy_pct.value !== null
+      ) {
+        const tot =
+          fluidUsdcPool.base_supply_apy_pct.value +
+          fluidUsdcPool.incentive_supply_apy_pct.value;
+        c.incentive_share_pct = metric(
+          tot > 0
+            ? (fluidUsdcPool.incentive_supply_apy_pct.value / tot) * 100
+            : 0,
+          "pct",
+          "estimated",
+          "derived",
+          fetchedAt,
+          { method: "Incentive APR ÷ (Base APR + Incentive APR)" },
+        );
+      }
+    }
+  }
+
+  const subsidyByProtocol: Record<ProtocolId, { usd: number; sui: number; confirmed: boolean }> = {
+    navi: { usd: 0, sui: 0, confirmed: bundle.merklCampaigns.ok },
+    suilend: { usd: 0, sui: 0, confirmed: bundle.merklCampaigns.ok },
+    fluid: { usd: 0, sui: 0, confirmed: bundle.merklCampaigns.ok },
+    current: { usd: 0, sui: 0, confirmed: bundle.merklCampaigns.ok },
+  };
+  for (const c of campaigns) {
+    if (c.protocol_id === "unknown" || c.status !== "active") continue;
+    if (c.daily_burn_usd.value !== null) subsidyByProtocol[c.protocol_id].usd += c.daily_burn_usd.value;
+    if (c.daily_burn_sui.value !== null) subsidyByProtocol[c.protocol_id].sui += c.daily_burn_sui.value;
+  }
+
+  // Current Finance protocol rewards from yields (SUI incentives) — daily burn unknown without Merkl.
+  // Leave subsidy at Merkl-confirmed 0 when Merkl live list succeeded.
+
+  function protocolRow(id: ProtocolId): ProtocolRow | null {
+    const slug = PROTOCOL_META[id].slug;
+    const fetched = bundle.protocols[slug];
+    if (!fetched?.ok && id !== "navi") return null;
+    const proto = fetched?.ok ? fetched.data : undefined;
+    let tvl: number | null = null;
+    let series: Array<{ date: number; totalLiquidityUSD: number }> = [];
+    if (id === "fluid") {
+      const extracted = extractFluidSuiTvl(proto ?? {});
+      tvl = extracted.currentTvl;
+      series = extracted.series;
+    } else {
+      tvl = llamaCurrent(proto, "Sui");
+      series = llamaSeries(proto, "Sui");
+    }
+    // Head-to-head TVL stays on DefiLlama Sui chain TVL for apples-to-apples comparison.
+    const borrows = llamaCurrent(proto, "Sui-borrowed");
+    const util =
+      tvl !== null && borrows !== null && tvl + borrows > 0
+        ? (borrows / (tvl + borrows)) * 100
+        : null;
+    const rev = overviewValue(bundle.revenue, slug, "total30d");
+    const fees = overviewValue(bundle.fees, slug, "total30d");
+    const tvl7 = seriesDeltaPct(series, 7);
+    const tvl30 = seriesDeltaPct(series, 30);
+    const borrowSeries = llamaSeries(proto, "Sui-borrowed");
+    const borrows7 = seriesDeltaPct(borrowSeries, 7);
+    const subUsd = subsidyByProtocol[id].confirmed ? subsidyByProtocol[id].usd : null;
+    const subSui = subsidyByProtocol[id].confirmed ? subsidyByProtocol[id].sui : null;
+    const dailyRev = rev !== null ? rev / 30 : null;
+    const ratio =
+      subUsd === null
+        ? null
+        : dailyRev === null
+          ? null
+          : dailyRev === 0
+            ? subUsd === 0
+              ? 0
+              : Number.POSITIVE_INFINITY
+            : subUsd / dailyRev;
+    const revPer1m =
+      rev !== null && tvl !== null && tvl > 0 ? ((rev / 30) * 365) / tvl * 1_000_000 : null;
+
+    let usersField: ProtocolRow["users"];
+    if (id === "navi") {
+      usersField = {
+        value: users.navi_active_users.value,
+        kind: "active",
+        provenance: users.navi_active_users.provenance,
+        source: "navi_mcp",
+        method: "NAVI Open API data.userAmount (active protocol users)",
+        reason: users.navi_active_users.reason ?? null,
+        label: "Active users (NAVI Open API)",
+      };
+    } else if (id === "suilend") {
+      usersField = {
+        value: users.suilend_obligations.value,
+        kind: "obligations",
+        provenance: users.suilend_obligations.provenance,
+        source: "sui_rpc",
+        method: "Total Obligations (Main Market); obligations != unique wallets",
+        reason: users.suilend_obligations.reason ?? null,
+        label: "Total Obligations (Main Market)",
+      };
+    } else {
+      usersField = {
+        value: null,
+        kind: null,
+        provenance: "unavailable",
+        source: "protocol_api",
+        method: null,
+        reason: "Unavailable (no keyless public API)",
+        label: "Users",
+      };
+    }
+
+    const row: ProtocolRow = {
+      id,
+      name: PROTOCOL_META[id].name,
+      tvl_usd: metric(tvl, "usd", fetched?.ok ? "live" : "unavailable", "defillama", fetchedAt, {
+        reason: `${slug} Sui TVL unavailable`,
+      }),
+      borrows_usd: metric(borrows, "usd", "live", "defillama", fetchedAt, {
+        reason: `${slug} Sui borrows unavailable`,
+      }),
+      utilization_pct: metric(util, "pct", "estimated", "derived", fetchedAt, {
+        method: "borrowed ÷ (TVL + borrowed); DefiLlama TVL excludes borrowed assets",
+        reason: "Utilization unavailable",
+      }),
+      utilization_basis: "defillama_implied",
+      revenue_30d_usd: metric(rev, "usd", "live", "defillama", fetchedAt, {
+        reason: "30d Sui revenue unavailable",
+      }),
+      fees_30d_usd: metric(fees, "usd", "live", "defillama", fetchedAt, {
+        reason: "30d Sui fees unavailable",
+      }),
+      subsidy_usd_per_day: metric(
+        subUsd,
+        "usd",
+        subsidyByProtocol[id].confirmed ? "live" : "unavailable",
+        "merkl",
+        fetchedAt,
+        { reason: "Merkl live campaigns unavailable" },
+      ),
+      subsidy_sui_per_day: metric(
+        subSui,
+        "sui",
+        subsidyByProtocol[id].confirmed ? "live" : "unavailable",
+        "merkl",
+        fetchedAt,
+        { reason: "Merkl live campaigns unavailable" },
+      ),
+      revenue_per_1m_tvl_annualized: metric(revPer1m, "usd", "estimated", "derived", fetchedAt, {
+        method: "(30d revenue ÷ 30 × 365) ÷ TVL × 1,000,000",
+        reason: "Revenue efficiency unavailable",
+      }),
+      tvl_share_pct: unavailable("pct", "derived", "Computed after all protocol TVLs load"),
+      borrow_share_pct: unavailable("pct", "derived", "Computed after all protocol borrows load"),
+      revenue_share_pct: unavailable("pct", "derived", "Computed after all protocol revenues load"),
+      tvl_7d_pct: metric(tvl7, "pct", "live", "defillama", fetchedAt, {
+        reason: "7d Sui TVL change unavailable",
+      }),
+      tvl_30d_pct: metric(tvl30, "pct", "live", "defillama", fetchedAt, {
+        reason: "30d Sui TVL change unavailable",
+      }),
+      borrows_7d_pct: metric(borrows7, "pct", "live", "defillama", fetchedAt, {
+        reason: "7d borrow change unavailable",
+      }),
+      subsidy_to_revenue_ratio: metric(
+        ratio !== null && Number.isFinite(ratio) ? ratio : ratio === Number.POSITIVE_INFINITY ? null : ratio,
+        "ratio",
+        ratio === null ? "unavailable" : "estimated",
+        "derived",
+        fetchedAt,
+        {
+          method: "subsidy $/day ÷ (30d revenue ÷ 30)",
+          reason:
+            ratio === Number.POSITIVE_INFINITY
+              ? "Revenue confirmed 0; ratio is infinite"
+              : "Subsidy-to-revenue unavailable",
+        },
+      ),
+      users: usersField,
+      series: {
+        tvl: series.slice(-120).map((p) => ({ date: p.date, value: p.totalLiquidityUSD })),
+        borrows: borrowSeries.slice(-120).map((p) => ({ date: p.date, value: p.totalLiquidityUSD })),
+        tvl_share: [],
+      },
+    };
+
+    if (id === "navi") {
+      const nativeTvl = bundle.naviStats.ok ? bundle.naviStats.data.data?.tvl ?? null : null;
+      const llamaTvl = tvl;
+      const divergence =
+        nativeTvl !== null && llamaTvl !== null && llamaTvl !== 0
+          ? (Math.abs(nativeTvl - llamaTvl) / llamaTvl) * 100
+          : null;
+      if (divergence !== null && divergence > 10) {
+        warningsProtocols.push(
+          `NAVI Open API stats.tvl diverges from DefiLlama navi-lending by ${divergence.toFixed(1)}% — H2H uses DefiLlama Sui TVL; native figure is the cross-check`,
+        );
+      }
+
+      const subDefs: Array<{
+        id: "navi_lending" | "volo_lst" | "volo_vault" | "navi_curator";
+        name: string;
+        slug: string;
+      }> = [
+        { id: "navi_lending", name: "Lending", slug: "navi-lending" },
+        { id: "volo_lst", name: "Volo LST", slug: "volo-lst" },
+        { id: "volo_vault", name: "Volo Vault", slug: "volo-vault" },
+        { id: "navi_curator", name: "Curator", slug: "navi-curator" },
+      ];
+      row.sub_products = subDefs.map((sp) => {
+        const p = bundle.protocols[sp.slug];
+        const llama = p?.ok ? llamaCurrent(p.data, "Sui") : null;
+        const s = p?.ok ? llamaSeries(p.data, "Sui") : [];
+        const native = sp.id === "navi_lending" ? nativeTvl : null;
+        const shown = native ?? llama;
+        return {
+          id: sp.id,
+          name: sp.name,
+          tvl_usd: metric(shown, "usd", native !== null ? "live" : p?.ok ? "live" : "unavailable", native !== null ? "navi_mcp" : "defillama", fetchedAt, {
+            reason: `${sp.slug} TVL unavailable`,
+          }),
+          tvl_7d_pct: metric(seriesDeltaPct(s, 7), "pct", "live", "defillama", fetchedAt, {
+            reason: "7d change unavailable",
+          }),
+          tvl_30d_pct: metric(seriesDeltaPct(s, 30), "pct", "live", "defillama", fetchedAt, {
+            reason: "30d change unavailable",
+          }),
+          revenue_30d_usd: metric(
+            overviewValue(bundle.revenue, sp.slug, "total30d"),
+            "usd",
+            "live",
+            "defillama",
+            fetchedAt,
+            { reason: "Sub-product revenue unavailable" },
+          ),
+          overlap_adjustment_usd: unavailable(
+            "usd",
+            "derived",
+            "Overlap between Volo/Curator deposits and NAVI Lending cannot be identified from keyless APIs",
+            fetchedAt,
+          ),
+          source_crosscheck: {
+            defillama_tvl_usd: metric(llama, "usd", "live", "defillama", fetchedAt, {
+              reason: "DefiLlama cross-check unavailable",
+            }),
+            native_tvl_usd: metric(native, "usd", native === null ? "unavailable" : "live", "navi_mcp", fetchedAt, {
+              reason: "Native TVL only available for NAVI Lending via Open API stats",
+            }),
+            divergence_pct: metric(
+              native !== null && llama !== null && llama !== 0
+                ? (Math.abs(native - llama) / llama) * 100
+                : null,
+              "pct",
+              "estimated",
+              "derived",
+              fetchedAt,
+              { method: "|native − DefiLlama| / DefiLlama" },
+            ),
+          },
+        };
+      });
+
+      const subTvls = row.sub_products
+        .map((s) =>
+          s.id === "navi_lending"
+            ? s.source_crosscheck.defillama_tvl_usd.value ?? s.tvl_usd.value
+            : s.tvl_usd.value,
+        )
+        .filter((v): v is number => v !== null);
+      if (subTvls.length === 4) {
+        const total = subTvls.reduce((a, b) => a + b, 0);
+        row.tvl_usd = metric(total, "usd", "estimated", "derived", fetchedAt, {
+          method:
+            "NAVI Total = DefiLlama Lending + Volo LST + Volo Vault + Curator; overlap not deducted (Estimated)",
+        });
+        const subRev = row.sub_products
+          .map((s) => s.revenue_30d_usd.value)
+          .filter((v): v is number => v !== null);
+        if (subRev.length) {
+          row.revenue_30d_usd = metric(
+            subRev.reduce((a, b) => a + b, 0),
+            "usd",
+            "estimated",
+            "derived",
+            fetchedAt,
+            { method: "Sum of NAVI sub-product 30d Sui revenue; overlap caveat applies" },
+          );
+        }
+      }
+    }
+
+    return row;
+  }
+
+  const protocolRows = (["navi", "suilend", "fluid", "current"] as ProtocolId[])
+    .map(protocolRow)
+    .filter((r): r is ProtocolRow => r !== null);
+
+  const tvlSum = protocolRows.reduce((a, r) => a + (r.tvl_usd.value ?? 0), 0);
+  const borrowSum = protocolRows.reduce((a, r) => a + (r.borrows_usd.value ?? 0), 0);
+  const revSum = protocolRows.reduce((a, r) => a + (r.revenue_30d_usd.value ?? 0), 0);
+  for (const row of protocolRows) {
+    if (row.tvl_usd.value !== null && tvlSum > 0) {
+      row.tvl_share_pct = metric((row.tvl_usd.value / tvlSum) * 100, "pct", "estimated", "derived", fetchedAt, {
+        method: "Share of 4-protocol TVL total",
+      });
+    }
+    if (row.borrows_usd.value !== null && borrowSum > 0) {
+      row.borrow_share_pct = metric(
+        (row.borrows_usd.value / borrowSum) * 100,
+        "pct",
+        "estimated",
+        "derived",
+        fetchedAt,
+        { method: "Share of 4-protocol borrow total" },
+      );
+    }
+    if (row.revenue_30d_usd.value !== null && revSum > 0) {
+      row.revenue_share_pct = metric(
+        (row.revenue_30d_usd.value / revSum) * 100,
+        "pct",
+        "estimated",
+        "derived",
+        fetchedAt,
+        { method: "Share of 4-protocol 30d revenue" },
+      );
+    }
+  }
+
+  for (const c of campaigns) {
+    if (c.protocol_id === "unknown") continue;
+    const proto = protocolRows.find((p) => p.id === c.protocol_id);
+    const dailyRev =
+      proto?.revenue_30d_usd.value !== null && proto?.revenue_30d_usd.value !== undefined
+        ? proto.revenue_30d_usd.value / 30
+        : null;
+    if (c.daily_burn_usd.value !== null && dailyRev !== null) {
+      c.subsidy_to_revenue_ratio = metric(
+        dailyRev === 0 ? null : c.daily_burn_usd.value / dailyRev,
+        "ratio",
+        dailyRev === 0 ? "unavailable" : "estimated",
+        "derived",
+        fetchedAt,
+        {
+          method: "campaign subsidy $/day ÷ protocol revenue $/day (30d/30)",
+          reason: dailyRev === 0 ? "Protocol revenue confirmed 0" : undefined,
+        },
+      );
+    }
+  }
+
+  const navi = protocolRows.find((p) => p.id === "navi");
+  const competitors = protocolRows.filter((p) => p.id !== "navi");
+  const competitorCampaigns = campaigns.filter(
+    (c) => c.protocol_id !== "navi" && c.protocol_id !== "unknown" && c.status === "active",
+  );
+  const nearestCliff =
+    competitorCampaigns.length === 0
+      ? null
+      : Math.min(...competitorCampaigns.map((c) => c.days_remaining.value ?? Infinity));
+
+  const competitorPools = pools.filter((p) => p.protocol_id !== "navi");
+  let depWeight = 0;
+  let depSum = 0;
+  for (const p of competitorPools) {
+    const tvl = p.supplied_usd.value;
+    const base = p.base_supply_apy_pct.value;
+    const inc = p.incentive_supply_apy_pct.value;
+    if (tvl === null || base === null || inc === null) continue;
+    const total = base + inc;
+    if (total <= 0) continue;
+    depSum += (inc / total) * 100 * tvl;
+    depWeight += tvl;
+  }
+
+  const naviCore = pools.filter(
+    (p) =>
+      p.protocol_id === "navi" &&
+      ["USDC", "USDSUI", "SUI", "WBTC", "wBTC", "HBTC"].includes(p.asset_symbol),
+  );
+  let utilW = 0;
+  let utilS = 0;
+  const bottlenecks: { symbol: string; utilization: number }[] = [];
+  for (const p of naviCore) {
+    if (p.utilization_pct.value === null || p.supplied_usd.value === null) continue;
+    utilS += p.utilization_pct.value * p.supplied_usd.value;
+    utilW += p.supplied_usd.value;
+    if (p.utilization_pct.value > 88) {
+      bottlenecks.push({ symbol: p.asset_symbol, utilization: p.utilization_pct.value });
+    }
+  }
+
+  let organicW = 0;
+  let organicS = 0;
+  for (const p of pools.filter((x) => x.protocol_id === "navi")) {
+    const base = p.base_supply_apy_pct.value;
+    const total = p.total_supply_apy_pct.value;
+    const supplied = p.supplied_usd.value;
+    if (base === null || total === null || supplied === null || total <= 0) continue;
+    organicS += (base / total) * 100 * supplied;
+    organicW += supplied;
+  }
+
+  const volo = navi?.sub_products?.find((s) => s.id === "volo_lst");
+  const vault = navi?.sub_products?.find((s) => s.id === "volo_vault");
+  const curator = navi?.sub_products?.find((s) => s.id === "navi_curator");
+  const voloParts = [volo, vault, curator].filter(Boolean);
+  let volo7: number | null = null;
+  if (voloParts.every((p) => p && p.tvl_usd.value !== null && p.tvl_7d_pct.value !== null)) {
+    const now = voloParts.reduce((a, p) => a + (p!.tvl_usd.value ?? 0), 0);
+    const prev = voloParts.reduce((a, p) => {
+      const t = p!.tvl_usd.value ?? 0;
+      const d = p!.tvl_7d_pct.value ?? 0;
+      return a + t / (1 + d / 100);
+    }, 0);
+    volo7 = pctDelta(now, prev);
+  }
+
+  const naviSpread =
+    navi?.revenue_share_pct.value !== null &&
+    navi?.revenue_share_pct.value !== undefined &&
+    navi?.tvl_share_pct.value !== null &&
+    navi?.tvl_share_pct.value !== undefined
+      ? navi.revenue_share_pct.value - navi.tvl_share_pct.value
+      : null;
+
+  const peerRatios = competitors
+    .map((c) => c.subsidy_to_revenue_ratio.value)
+    .filter((v): v is number => v !== null)
+    .sort((a, b) => a - b);
+  const peerMedian =
+    peerRatios.length === 0
+      ? null
+      : peerRatios.length % 2
+        ? peerRatios[(peerRatios.length - 1) / 2]
+        : (peerRatios[peerRatios.length / 2 - 1] + peerRatios[peerRatios.length / 2]) / 2;
+  const competitorRatioMax = peerRatios.length ? Math.max(...peerRatios) : subsidyByProtocol.fluid.confirmed ? 0 : null;
+
+  const decisionInputs: DecisionInputs = {
+    stablecoin30dPct: macro?.stablecoin_30d_pct ?? unavailable("pct", "defillama", "macro unavailable"),
+    bridgeFlow7dUsd: macro?.net_bridge_flow_7d_usd ?? unavailable("usd", "wormhole", "macro unavailable"),
+    bridgeFlow30dUsd: macro?.net_bridge_flow_30d_usd ?? unavailable("usd", "wormhole", "macro unavailable"),
+    stablecoinSupplyUsd: macro?.stablecoin_supply_usd ?? unavailable("usd", "defillama", "macro unavailable"),
+    chainTvl30dPct: macro?.chain_tvl_30d_pct ?? unavailable("pct", "defillama", "macro unavailable"),
+    nearestCompetitorCliffDays: metric(
+      nearestCliff !== null && Number.isFinite(nearestCliff) ? nearestCliff : null,
+      "days",
+      bundle.merklCampaigns.ok ? "live" : "unavailable",
+      "merkl",
+      fetchedAt,
+      { reason: "Competitor cliff unavailable" },
+    ),
+    competitorCampaignsConfirmedNone:
+      bundle.merklCampaigns.ok && competitorCampaigns.length === 0,
+    competitorIncentiveSharePct: metric(
+      depWeight > 0 ? depSum / depWeight : null,
+      "pct",
+      "estimated",
+      "derived",
+      fetchedAt,
+      { method: "TVL-weighted incentive share across competitor pools" },
+    ),
+    competitorSubsidyToRevenueMax: metric(
+      competitorRatioMax,
+      "ratio",
+      competitorRatioMax === null ? "unavailable" : "estimated",
+      "derived",
+      fetchedAt,
+      { method: "Max competitor subsidy $/day ÷ revenue $/day" },
+    ),
+    naviCoreUtilizationPct: metric(
+      utilW > 0 ? utilS / utilW : null,
+      "pct",
+      "estimated",
+      "derived",
+      fetchedAt,
+      { method: "Supplied-weighted utilization of NAVI USDC/USDSUI/SUI/BTC pools" },
+    ),
+    naviCoreBottleneckPools: bottlenecks,
+    naviBorrows7dPct: navi?.borrows_7d_pct ?? unavailable("pct", "defillama", "NAVI borrow trend unavailable"),
+    voloCuratorTvl7dPct: metric(volo7, "pct", "estimated", "derived", fetchedAt, {
+      method: "TVL-weighted 7d change of Volo LST + Volo Vault + Curator",
+      reason: "Volo/Curator 7d flow unavailable",
+    }),
+    naviRevenueMinusTvlSharePp: metric(naviSpread, "pp", "estimated", "derived", fetchedAt, {
+      method: "NAVI revenue share − TVL share (4-protocol denominator)",
+    }),
+    naviSubsidyToRevenue:
+      navi?.subsidy_to_revenue_ratio ?? unavailable("ratio", "derived", "NAVI subsidy ratio unavailable"),
+    peerMedianSubsidyToRevenue: metric(peerMedian, "ratio", "estimated", "derived", fetchedAt, {
+      reason: "Peer median subsidy-to-revenue unavailable",
+    }),
+    naviOrganicBaseSharePct: metric(
+      organicW > 0 ? organicS / organicW : null,
+      "pct",
+      "estimated",
+      "derived",
+      fetchedAt,
+      { method: "Supplied-weighted Base APR share across NAVI pools" },
+    ),
+    asOf: fetchedAt,
+  };
+
+  const decision = scoreDecisionEngine(decisionInputs);
+
+  const sources: SourceHealth[] = [
+    health("navi_mcp", "NAVI Open API", [bundle.naviPools, bundle.naviStats], 900, [
+      ENDPOINTS.naviPools,
+      ENDPOINTS.naviStats,
+    ], ["pools", "stats", "borrow APY", "active users"]),
+    health("defillama", "DefiLlama", [bundle.chains, bundle.yields, bundle.fees, bundle.revenue], 3600, [
+      ENDPOINTS.chains,
+      ENDPOINTS.yields,
+      ENDPOINTS.fees,
+      ENDPOINTS.revenue,
+    ], ["TVL", "yields", "fees", "revenue", "stables", "DEX"]),
+    health("merkl", "Merkl v4", [bundle.merklCampaigns, bundle.merklOpportunities], 3600, [
+      ENDPOINTS.merklCampaigns,
+      ENDPOINTS.merklOpportunities,
+    ], ["campaigns", "APR", "daily burn", "endTimestamp"]),
+    health("sui_rpc", "Sui Mainnet GraphQL", [bundle.graphqlUsers, bundle.graphqlPools], 900, [
+      ENDPOINTS.suiGraphql,
+    ], ["NAVI cumulative users", "per-pool accounts", "Suilend obligations"]),
+    health("wormhole", "Wormhole Scan", [bundle.wormhole7d, bundle.wormhole30d], 3600, [
+      ENDPOINTS.wormhole7d,
+      ENDPOINTS.wormhole30d,
+    ], ["7d/30d Sui net flow fallback"]),
+  ];
+
+  const sectionsOk = [macro, protocolRows.length ? protocolRows : null, campaigns, pools.length ? pools : null, users];
+  const failed = sectionsOk.filter((s) => s === null).length;
+  const overallStatus = failed === 0 ? (warningsMacro.length || warningsPools.length ? "partial" : "ok") : failed >= 3 ? "error" : "partial";
+
+  return {
+    valuationTimestampUtc: nowIso,
+    totalRefreshMs: Date.now() - bundle.startedAt,
+    overallStatus,
+    meta: {
+      schema_version: "1.0",
+      generated_at_utc: nowIso,
+      as_of_et: formatEt(nowIso),
+      refresh: {
+        status: overallStatus === "ok" ? "updated" : overallStatus === "error" ? "failed" : "partial_failure",
+        trigger,
+        sources_done: sources.filter((s) => s.status === "live" || s.status === "estimated").length,
+        sources_total: sources.length,
+        latency_ms: Date.now() - bundle.startedAt,
+      },
+      sources,
+    },
+    sections: {
+      macro: section(macro, fetchedAt, macroLatency, "defillama+wormhole", warningsMacro),
+      protocols: section(
+        protocolRows.length ? protocolRows : null,
+        fetchedAt,
+        Math.max(...Object.values(bundle.protocols).map((p) => p.latencyMs), 0),
+        "defillama+navi",
+        warningsProtocols,
+      ),
+      subsidies: section(
+        bundle.merklCampaigns.ok ? campaigns : null,
+        fetchedAt,
+        Math.max(bundle.merklCampaigns.latencyMs, bundle.merklOpportunities.latencyMs),
+        "merkl",
+        warningsSubs,
+        bundle.merklCampaigns.ok ? undefined : bundle.merklCampaigns.error,
+      ),
+      pools: section(
+        pools.length ? pools : null,
+        fetchedAt,
+        Math.max(bundle.yields.latencyMs, bundle.naviPools.latencyMs),
+        "navi+yields+merkl",
+        warningsPools,
+      ),
+      users: section(
+        users,
+        fetchedAt,
+        Math.max(bundle.graphqlUsers.latencyMs, bundle.naviStats.latencyMs),
+        "navi+graphql",
+        warningsUsers,
+      ),
+    },
+    decision_engine: decision,
+  };
+}
+
+function health(
+  key: string,
+  name: string,
+  results: Array<{ ok: boolean; latencyMs: number; error?: string }>,
+  freshness: number,
+  endpoints: string[],
+  fields: string[],
+): SourceHealth {
+  const okCount = results.filter((r) => r.ok).length;
+  const status: Provenance = okCount === results.length ? "live" : okCount === 0 ? "unavailable" : "estimated";
+  const err = results.filter((r) => !r.ok).map((r) => ("error" in r ? r.error : "failed")).join("; ");
+  return {
+    key,
+    name,
+    status,
+    last_success_utc: okCount ? new Date().toISOString() : null,
+    cache_age_s: 0,
+    latency_ms: Math.max(...results.map((r) => r.latencyMs), 0),
+    freshness_window_s: freshness,
+    error: err || null,
+    fallback: key === "wormhole" ? "DefiLlama bridges 503 → Wormhole + aggregators" : null,
+    endpoints,
+    fields,
+  };
+}
+
+export function applyLastGood(
+  fresh: DashboardPayload,
+  previous: DashboardPayload | null,
+): DashboardPayload {
+  if (!previous) return fresh;
+  const keys = ["macro", "protocols", "subsidies", "pools", "users"] as const;
+  for (const key of keys) {
+    const cur = fresh.sections[key];
+    const prev = previous.sections[key];
+    if ((cur.status === "error" || cur.data === null) && prev.data !== null) {
+      fresh.sections[key] = {
+        ...prev,
+        status: "degraded",
+        warnings: [
+          ...(cur.warnings ?? []),
+          `Fell back to last-known-good from ${prev.fetchedAt}`,
+        ],
+        error: cur.error,
+      } as never;
+    }
+  }
+  return fresh;
+}

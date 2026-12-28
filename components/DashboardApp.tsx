@@ -1,0 +1,1319 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { MetricValue } from "@/components/MetricValue";
+import { ProvenancePill } from "@/components/ProvenancePill";
+import { formatPct, formatUsd, maskActionText } from "@/lib/format";
+import { countdownParts, formatEt, formatEtDate } from "@/lib/time";
+import type {
+  DashboardPayload,
+  Metric,
+  PoolRow,
+  ProtocolId,
+  ProtocolRow,
+} from "@/lib/types";
+
+type View = "pulse" | "macro" | "subsidies" | "pools" | "methodology";
+
+const VIEWS: { id: View; href: string; label: string }[] = [
+  { id: "pulse", href: "/pulse", label: "Pulse" },
+  { id: "macro", href: "/macro", label: "Macro" },
+  { id: "subsidies", href: "/subsidies", label: "Subsidies" },
+  { id: "pools", href: "/pools", label: "Pools" },
+  { id: "methodology", href: "/methodology", label: "Methodology" },
+];
+
+const PROTOCOL_COLOR: Record<ProtocolId, string> = {
+  navi: "#0DC3A4",
+  suilend: "#0A1714",
+  fluid: "#B5A1DF",
+  current: "#E98797",
+};
+
+const POSTURE_LABEL: Record<string, string> = {
+  aggressive: "AGGRESSIVE",
+  selective_offense: "SELECTIVE OFFENSE",
+  balanced: "BALANCED",
+  conservative: "CONSERVATIVE",
+  insufficient_data: "INSUFFICIENT DATA",
+};
+
+function worstSource(payload: DashboardPayload | null) {
+  if (!payload) return "unavailable" as const;
+  const statuses = payload.meta.sources.map((s) => s.status);
+  if (statuses.includes("unavailable")) return "unavailable" as const;
+  if (statuses.includes("stale")) return "stale" as const;
+  return "live" as const;
+}
+
+export function DashboardApp({ view }: { view: View }) {
+  const [payload, setPayload] = useState<DashboardPayload | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshLabel, setRefreshLabel] = useState("↻ Refresh Live Data");
+  const [toast, setToast] = useState<string | null>(null);
+  const [privacy, setPrivacy] = useState(false);
+  const [healthOpen, setHealthOpen] = useState(false);
+  const [timeframe, setTimeframe] = useState<"7D" | "30D" | "90D" | "YTD">("30D");
+  const [now, setNow] = useState(Date.now());
+  const [dim, setDim] = useState(false);
+
+  useEffect(() => {
+    const stored = window.localStorage.getItem("navi-intel-privacy");
+    if (stored === "1") setPrivacy(true);
+  }, []);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const load = useCallback(async (refresh: boolean) => {
+    if (refresh) {
+      setRefreshing(true);
+      setDim(true);
+      setRefreshLabel("Refreshing…");
+    } else {
+      setLoading(true);
+    }
+    try {
+      const res = await fetch(refresh ? "/api/dashboard/refresh" : "/api/dashboard", {
+        method: refresh ? "POST" : "GET",
+        cache: "no-store",
+      });
+      const json = (await res.json()) as DashboardPayload & {
+        cooldown?: boolean;
+        cooldownRemainingMs?: number;
+        error?: string;
+      };
+      if (res.status === 401) {
+        setError("Unauthorized");
+        return;
+      }
+      if (json.cooldown) {
+        setToast(`Refresh cooldown · retry in ${Math.ceil((json.cooldownRemainingMs ?? 0) / 1000)}s`);
+        setPayload(json);
+        return;
+      }
+      if (!res.ok && !json.sections) {
+        throw new Error(json.error ?? `HTTP ${res.status}`);
+      }
+      setPayload(json);
+      setError(null);
+      if (refresh) {
+        setRefreshLabel("✓ Updated just now");
+        setToast(`Live data updated · ${formatEt(json.valuationTimestampUtc)}`);
+        window.setTimeout(() => setRefreshLabel("↻ Refresh Live Data"), 3000);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Refresh failed");
+      setRefreshLabel("✕ Refresh failed · Retry");
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+      setDim(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load(false);
+  }, [load]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible" && !refreshing) void load(false);
+    }, 300_000);
+    return () => window.clearInterval(id);
+  }, [load, refreshing]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const id = window.setTimeout(() => setToast(null), 4000);
+    return () => window.clearTimeout(id);
+  }, [toast]);
+
+  const freshness = worstSource(payload);
+  const asOf = payload ? formatEt(payload.valuationTimestampUtc) : "—";
+
+  return (
+    <div className="min-h-screen bg-[var(--paper)] text-[var(--ink)]">
+      <header className="sticky top-0 z-30 border-b border-[var(--hairline)] bg-[rgba(252,252,252,0.85)] backdrop-blur">
+        <div className="shell flex min-h-16 flex-wrap items-center justify-between gap-3 py-3">
+          <div className="flex items-center gap-3">
+            <div>
+              <div className="display text-[16px] leading-5">NAVI Intel</div>
+              <div className="text-[13px] text-[var(--ink-muted)]">Sui DeFi Competitive OS</div>
+            </div>
+            <span className="rounded-full border border-[var(--hairline)] px-2 py-0.5 text-[11px] uppercase tracking-[0.06em]">
+              Private
+            </span>
+          </div>
+          <nav className="flex max-w-full gap-1 overflow-x-auto">
+            {VIEWS.map((item) => (
+              <Link
+                key={item.id}
+                href={item.href}
+                className={`rounded-lg px-3 py-1.5 text-[13px] ${
+                  view === item.id
+                    ? "bg-[var(--mint-wash)] text-[var(--deep-teal)]"
+                    : "text-[var(--ink-muted)]"
+                }`}
+              >
+                {item.label}
+              </Link>
+            ))}
+          </nav>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setHealthOpen((v) => !v)}
+              className="num inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--hairline)] px-3 py-1 text-[12px]"
+            >
+              <span
+                className="inline-block h-2 w-2 rounded-full"
+                style={{
+                  background:
+                    freshness === "live" ? "#0DC3A4" : freshness === "stale" ? "#D97706" : "#DC2626",
+                }}
+              />
+              {freshness === "live" ? "Live" : freshness === "stale" ? "Stale" : "Unavailable"} · Updated {asOf}
+            </button>
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={() => void load(true)}
+              className="h-9 whitespace-nowrap rounded-lg bg-[#0DC3A4] px-3 text-[13px] text-[#0A1714] hover:bg-[#15806C] hover:text-[#FCFCFC] disabled:opacity-60"
+            >
+              {refreshLabel}
+            </button>
+            <div className="hidden items-center gap-1 md:flex">
+              {(["7D", "30D", "90D", "YTD"] as const).map((tf) => (
+                <button
+                  key={tf}
+                  type="button"
+                  disabled={view !== "macro" && view !== "subsidies"}
+                  onClick={() => setTimeframe(tf)}
+                  className={`num rounded-md px-2 py-1 text-[11px] ${
+                    timeframe === tf ? "bg-[var(--mint-wash)] text-[var(--deep-teal)]" : "text-[var(--ink-muted)]"
+                  } disabled:opacity-40`}
+                  title={view !== "macro" && view !== "subsidies" ? "Timeframe applies to historical charts" : undefined}
+                >
+                  {tf}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !privacy;
+                setPrivacy(next);
+                window.localStorage.setItem("navi-intel-privacy", next ? "1" : "0");
+              }}
+              className="h-9 rounded-lg border border-[var(--hairline)] px-3 text-[13px]"
+            >
+              {privacy ? "Privacy On" : "Privacy"}
+            </button>
+          </div>
+        </div>
+        {healthOpen && payload ? <SourceHealth payload={payload} /> : null}
+      </header>
+
+      <main className={`shell py-8 ${dim ? "opacity-70" : ""}`}>
+        {loading && !payload ? (
+          <div className="card">Loading live Sui DeFi intelligence…</div>
+        ) : null}
+        {error && !payload ? <div className="card text-[var(--risk)]">{error}</div> : null}
+        {payload?.overallStatus === "error" ? (
+          <div className="mb-6 rounded-lg border border-[var(--warning)] px-4 py-3 text-[13px] text-[var(--warning)]">
+            Live refresh failed — showing last good data where available.
+          </div>
+        ) : null}
+        {payload && view === "pulse" ? <PulseView payload={payload} privacy={privacy} now={now} /> : null}
+        {payload && view === "macro" ? (
+          <MacroView payload={payload} privacy={privacy} timeframe={timeframe} />
+        ) : null}
+        {payload && view === "subsidies" ? (
+          <SubsidyView payload={payload} privacy={privacy} now={now} />
+        ) : null}
+        {payload && view === "pools" ? <PoolsView payload={payload} privacy={privacy} /> : null}
+        {payload && view === "methodology" ? <MethodologyView payload={payload} /> : null}
+      </main>
+
+      {toast ? (
+        <div className="fixed bottom-4 right-4 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-4 py-2 text-[13px] shadow-sm">
+          {toast}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function SourceHealth({ payload }: { payload: DashboardPayload }) {
+  return (
+    <div className="shell pb-3">
+      <div className="card table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Source</th>
+              <th>Status</th>
+              <th>Last success (ET)</th>
+              <th className="num">Cache age</th>
+              <th className="num">Latency</th>
+              <th>Note</th>
+            </tr>
+          </thead>
+          <tbody>
+            {payload.meta.sources.map((s) => (
+              <tr key={s.key}>
+                <td>{s.name}</td>
+                <td>
+                  <ProvenancePill provenance={s.status} />
+                </td>
+                <td className="num">{formatEt(s.last_success_utc)}</td>
+                <td className="num">{s.cache_age_s}s</td>
+                <td className="num">{s.latency_ms} ms</td>
+                <td className="text-[12px] text-[var(--ink-muted)]">
+                  {s.error ?? s.fallback ?? "—"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div className="mt-3 text-[12px]">
+          <Link href="/methodology" className="text-[var(--deep-teal)]">
+            View methodology →
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PulseView({
+  payload,
+  privacy,
+  now,
+}: {
+  payload: DashboardPayload;
+  privacy: boolean;
+  now: number;
+}) {
+  const engine = payload.decision_engine;
+  const macro = payload.sections.macro.data;
+  const protocols = payload.sections.protocols.data ?? [];
+  const campaigns = (payload.sections.subsidies.data ?? [])
+    .filter((c) => c.protocol_id !== "navi" && c.status === "active")
+    .sort((a, b) => (a.days_remaining.value ?? 999) - (b.days_remaining.value ?? 999))
+    .slice(0, 3);
+  const posture = POSTURE_LABEL[engine.posture] ?? engine.posture;
+  const wash =
+    engine.posture === "aggressive"
+      ? "bg-[var(--mint-wash)]"
+      : engine.posture === "selective_offense"
+        ? "bg-[var(--mint-wash)]"
+        : "bg-[var(--surface)]";
+
+  return (
+    <div className="flex flex-col gap-8">
+      <section className={`card ${wash} ${engine.posture === "conservative" ? "border-l-4 border-l-[var(--warning)]" : ""}`}>
+        {engine.guardrail_overrides.map((g) => (
+          <div key={g.id} className="mb-3 text-[13px] text-[var(--warning)]">
+            {g.id}: {g.reason}
+          </div>
+        ))}
+        {engine.confidence === "degraded" ? (
+          <div className="mb-3 text-[13px] text-[var(--warning)]">
+            Signal based on partial data — coverage {engine.coverage_pct}%
+          </div>
+        ) : null}
+        <div className="grid gap-6 lg:grid-cols-12">
+          <div className="lg:col-span-5">
+            <div className="micro">Executive posture</div>
+            <div className="display mt-2 text-[40px] leading-[44px]">{posture}</div>
+            <div className="num mt-2 text-[28px] leading-8">
+              {engine.score === null ? "—" : engine.score.toFixed(1)} / 100
+            </div>
+            <div className="relative mt-3 h-2 rounded-full bg-[rgba(10,23,20,0.06)]">
+              <div
+                className="h-2 rounded-full bg-[#0DC3A4]"
+                style={{ width: `${Math.max(0, Math.min(100, engine.score ?? 0))}%` }}
+              />
+              {[35, 55, 75].map((tick) => (
+                <span
+                  key={tick}
+                  className="absolute top-[-4px] h-4 w-px bg-[var(--ink)]"
+                  style={{ left: `${tick}%` }}
+                />
+              ))}
+            </div>
+            <div className="mt-3 flex flex-wrap gap-2 text-[12px]">
+              <span className="rounded-full bg-[var(--mint-wash)] px-2 py-1">
+                Confidence: {engine.confidence}
+              </span>
+              <span className="num text-[var(--ink-muted)]">
+                {engine.coverage_pct}% of score weight live
+              </span>
+            </div>
+            <p className="mt-3 text-[14px] leading-5">{engine.summary}</p>
+            <div className="num mt-2 text-[12px] text-[var(--ink-muted)]">
+              as of {formatEt(payload.valuationTimestampUtc)}
+            </div>
+          </div>
+          <div className="lg:col-span-4">
+            {engine.pillars.map((p) => (
+              <div key={p.id} className="mb-3">
+                <div className="flex items-center justify-between text-[12px]">
+                  <span>{p.name}</span>
+                  <span className="num">
+                    {p.score === null ? "—" : p.score.toFixed(1)} / {p.max}
+                    {p.renormalized ? " · renormalized" : ""}
+                  </span>
+                </div>
+                <div className="mt-1 h-2 rounded-full bg-[rgba(10,23,20,0.06)]">
+                  <div
+                    className="h-2 rounded-full bg-[#0DC3A4]"
+                    style={{ width: `${p.score === null ? 0 : (p.score / p.max) * 100}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="lg:col-span-3">
+            <div className="micro">Why this signal</div>
+            <ul className="mt-2 space-y-2 text-[13px]">
+              {engine.drivers.map((d) => (
+                <li key={d.sub_metric_id}>
+                  {d.direction === "offense" ? "▲" : "▼"} {d.text}
+                </li>
+              ))}
+            </ul>
+            <div className="micro mt-4">Recommended actions</div>
+            <div className="mt-2 space-y-2">
+              {engine.recommended_actions.map((a) => (
+                <Link
+                  key={a.action_id}
+                  href={a.evidence_view}
+                  className="block rounded-lg border border-[var(--hairline)] p-3 text-[13px]"
+                >
+                  <div className="num text-[11px] text-[var(--ink-muted)]">{a.trigger_rule_id}</div>
+                  {maskActionText(a.text, privacy)}
+                </Link>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="grid grid-cols-2 gap-4 lg:grid-cols-5">
+        <Kpi title="Chain TVL" metric={macro?.chain_tvl_usd} delta={macro?.chain_tvl_7d_pct} privacy={privacy} />
+        <Kpi
+          title="Stablecoin Supply"
+          metric={macro?.stablecoin_supply_usd}
+          delta={macro?.stablecoin_30d_pct}
+          privacy={privacy}
+        />
+        <Kpi
+          title="Net Bridge Flow"
+          metric={macro?.net_bridge_flow_7d_usd}
+          delta={macro?.net_bridge_flow_30d_usd}
+          privacy={privacy}
+          deltaKind="usd"
+        />
+        <Kpi title="SUI Price" metric={macro?.sui_price_usd} delta={macro?.sui_price_24h_pct} privacy={privacy} price />
+        <Kpi title="DEX Volume" metric={macro?.dex_volume_24h_usd} delta={macro?.dex_volume_7d_pct} privacy={privacy} />
+      </section>
+
+      <Scorecard protocols={protocols} privacy={privacy} />
+
+      <section className="grid gap-4 lg:grid-cols-2">
+        <div className="card">
+          <div className="micro">Nearest competitor cliffs</div>
+          <div className="mt-3 space-y-3">
+            {campaigns.length === 0 ? (
+              <div className="text-[13px] text-[var(--ink-muted)]">No active competitor Merkl campaigns.</div>
+            ) : (
+              campaigns.map((c) => {
+                const cd = countdownParts(c.end_utc, now);
+                const hot = !cd.ended && cd.days <= 14;
+                return (
+                  <Link
+                    key={c.campaign_id}
+                    href="/subsidies"
+                    className={`block rounded-lg border p-3 ${hot ? "border-[var(--warning)]" : "border-[var(--hairline)]"}`}
+                  >
+                    <div className="flex justify-between gap-3">
+                      <div>
+                        <div className="text-[13px]">{c.name}</div>
+                        <div className="text-[12px] text-[var(--ink-muted)]">
+                          {c.protocol_id} · {c.target_pool}
+                        </div>
+                      </div>
+                      <div className="num text-right">
+                        {cd.ended ? "Ended" : `${cd.days}d ${cd.hours}h`}
+                        <div className="text-[12px] text-[var(--ink-muted)]">
+                          {privacy ? "••••" : c.daily_burn_usd.value === null ? "—" : formatUsd(c.daily_burn_usd.value)}
+                          /day
+                        </div>
+                      </div>
+                    </div>
+                  </Link>
+                );
+              })
+            )}
+            <Link href="/subsidies" className="text-[13px] text-[var(--deep-teal)]">
+              Open War Room →
+            </Link>
+          </div>
+        </div>
+        <div className="card">
+          <div className="micro">Data coverage</div>
+          <ul className="mt-3 space-y-2 text-[13px]">
+            {engine.pillars.flatMap((p) =>
+              p.sub_metrics.map((s) => (
+                <li key={s.id} className="flex items-center justify-between gap-2">
+                  <span>
+                    {s.rule_id} {s.name}
+                  </span>
+                  <ProvenancePill provenance={s.available ? s.input_value.provenance : "unavailable"} />
+                </li>
+              )),
+            )}
+          </ul>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function Kpi({
+  title,
+  metric,
+  delta,
+  privacy,
+  price,
+  deltaKind = "pct",
+}: {
+  title: string;
+  metric?: Metric;
+  delta?: Metric;
+  privacy: boolean;
+  price?: boolean;
+  deltaKind?: "pct" | "usd";
+}) {
+  const d = delta?.value ?? null;
+  return (
+    <div className="card p-4">
+      <div className="micro">{title}</div>
+      <div className="mt-2 flex flex-col items-start gap-1 text-[22px]">
+        <MetricValue metric={metric} privacy={privacy} kind={price ? "price" : "usd"} showPill={false} />
+        <ProvenancePill provenance={metric?.value === null || metric?.value === undefined ? "unavailable" : metric.provenance} title={metric?.method ?? metric?.reason} />
+      </div>
+      <div
+        className="num mt-1 text-[12px]"
+        style={{ color: d === null ? "var(--ink-muted)" : d >= 0 ? "#15806C" : "#DC2626" }}
+      >
+        {d === null ? "—" : `${d >= 0 ? "▲" : "▼"} ${deltaKind === "usd" ? (privacy ? "••••" : formatUsd(d)) : formatPct(d)}`}
+      </div>
+    </div>
+  );
+}
+
+function Scorecard({ protocols, privacy }: { protocols: ProtocolRow[]; privacy: boolean }) {
+  const [open, setOpen] = useState(false);
+  const sorted = useMemo(() => {
+    const rows = [...protocols];
+    rows.sort((a, b) => (b.tvl_usd.value ?? -Infinity) - (a.tvl_usd.value ?? -Infinity));
+    return rows;
+  }, [protocols]);
+
+  return (
+    <section className="card table-wrap scorecard">
+      <div className="mb-3 flex items-center justify-between">
+        <div className="micro">Four-protocol head-to-head</div>
+        <span className="text-[12px] text-[var(--ink-muted)]">Sorted by TVL</span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Protocol</th>
+            <th className="num">TVL</th>
+            <th className="num">Active Borrows</th>
+            <th className="num">Utilization</th>
+            <th className="num">30d Revenue</th>
+            <th className="num">Subsidies</th>
+            <th className="num">Rev / $1M TVL</th>
+            <th className="num">Market Share</th>
+            <th className="num">7d TVL Δ</th>
+            <th>Users</th>
+          </tr>
+        </thead>
+        <tbody>
+          {sorted.map((row) => (
+            <FragmentRow key={row.id} row={row} privacy={privacy} open={open} setOpen={setOpen} />
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+function FragmentRow({
+  row,
+  privacy,
+  open,
+  setOpen,
+}: {
+  row: ProtocolRow;
+  privacy: boolean;
+  open: boolean;
+  setOpen: (v: boolean) => void;
+}) {
+  return (
+    <>
+      <tr className={row.id === "navi" ? "navi-row" : ""}>
+        <td>
+          <span className="mr-2 inline-block h-2 w-2 rounded-full" style={{ background: PROTOCOL_COLOR[row.id] }} />
+          {row.name}
+          {row.id === "navi" ? (
+            <button type="button" className="ml-2 text-[12px] text-[var(--deep-teal)]" onClick={() => setOpen(!open)}>
+              {open ? "Hide" : "Sub-products"}
+            </button>
+          ) : null}
+        </td>
+        <td className="num">
+          <MetricValue metric={row.tvl_usd} privacy={privacy} kind="usd" showPill={false} />
+        </td>
+        <td className="num">
+          <MetricValue metric={row.borrows_usd} privacy={privacy} kind="usd" showPill={false} />
+        </td>
+        <td className="num">
+          <MetricValue metric={row.utilization_pct} privacy={privacy} kind="pctPlain" showPill={false} />
+        </td>
+        <td className="num">
+          <MetricValue metric={row.revenue_30d_usd} privacy={privacy} kind="usd" showPill={false} />
+        </td>
+        <td className="num">
+          <MetricValue metric={row.subsidy_usd_per_day} privacy={privacy} kind="usd" showPill={false} />
+        </td>
+        <td className="num">
+          <MetricValue metric={row.revenue_per_1m_tvl_annualized} privacy={privacy} kind="usd" showPill={false} />
+        </td>
+        <td className="num">
+          <MetricValue metric={row.tvl_share_pct} privacy={privacy} kind="pctPlain" showPill={false} />
+        </td>
+        <td className="num">
+          <MetricValue metric={row.tvl_7d_pct} privacy={privacy} kind="pct" showPill={false} />
+        </td>
+        <td className="num" title={row.users.label}>
+          {row.users.value === null ? "—" : row.users.value.toLocaleString("en-US")}
+        </td>
+      </tr>
+      {row.id === "navi" && open
+        ? row.sub_products?.map((sp) => (
+            <tr key={sp.id} className="navi-row">
+              <td className="pl-8 text-[var(--ink-muted)]">{sp.name} · included in NAVI Total</td>
+              <td className="num">
+                <MetricValue metric={sp.tvl_usd} privacy={privacy} kind="usd" showPill={false} />
+              </td>
+              <td colSpan={8} className="text-[12px] text-[var(--ink-muted)]">
+                30d revenue{" "}
+                <MetricValue metric={sp.revenue_30d_usd} privacy={privacy} kind="usd" showPill={false} />
+              </td>
+            </tr>
+          ))
+        : null}
+    </>
+  );
+}
+
+function MacroView({
+  payload,
+  privacy,
+  timeframe,
+}: {
+  payload: DashboardPayload;
+  privacy: boolean;
+  timeframe: "7D" | "30D" | "90D" | "YTD";
+}) {
+  const macro = payload.sections.macro.data;
+  const protocols = payload.sections.protocols.data ?? [];
+  const days = timeframe === "7D" ? 7 : timeframe === "30D" ? 30 : timeframe === "90D" ? 90 : 365;
+  const cutoff = Date.now() / 1000 - days * 86400;
+  const tvlSeries = (macro?.series.chain_tvl ?? []).filter((p) => p.date >= cutoff);
+  const stableSeries = (macro?.series.stablecoin_supply ?? []).filter((p) => p.date >= cutoff);
+  const navi = protocols.find((p) => p.id === "navi");
+  const spread =
+    navi?.revenue_share_pct.value !== null &&
+    navi?.tvl_share_pct.value !== null &&
+    navi?.revenue_share_pct.value !== undefined &&
+    navi?.tvl_share_pct.value !== undefined
+      ? navi.revenue_share_pct.value - navi.tvl_share_pct.value
+      : null;
+
+  const shareChart = protocols.map((p) => ({
+    name: p.name,
+    tvl: p.tvl_share_pct.value,
+    borrow: p.borrow_share_pct.value,
+    revenue: p.revenue_share_pct.value,
+    spread:
+      p.revenue_share_pct.value !== null && p.tvl_share_pct.value !== null
+        ? p.revenue_share_pct.value - p.tvl_share_pct.value
+        : null,
+  }));
+
+  return (
+    <div className="flex flex-col gap-8">
+      <section className="grid gap-4 md:grid-cols-2">
+        <div className="card">
+          <div className="micro">Sui chain TVL</div>
+          <div className="mt-2">
+            <MetricValue metric={macro?.chain_tvl_usd} privacy={privacy} />
+          </div>
+          <div className="mt-4 h-56">
+            <ResponsiveContainer>
+              <AreaChart data={tvlSeries.map((p) => ({ ...p, label: formatEtDate(new Date(p.date * 1000).toISOString()) }))}>
+                <CartesianGrid stroke="rgba(10,23,20,0.08)" />
+                <XAxis dataKey="label" hide />
+                <YAxis
+                  width={56}
+                  tickFormatter={(v) => formatUsd(Number(v))}
+                  tick={{ fontSize: 11, fontFamily: "var(--font-geist-mono)" }}
+                />
+                <Tooltip />
+                <Area dataKey="value" stroke="#15806C" fill="rgba(13,195,164,0.18)" />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+        <div className="card">
+          <div className="micro">Stablecoin supply vs bridged stock</div>
+          <p className="mt-2 text-[12px] text-[var(--ink-muted)]">
+            DefiLlama Bridges API unavailable (503) — showing Wormhole + Aggregator fallback
+          </p>
+          <div className="mt-4 h-56">
+            <ResponsiveContainer>
+              <LineChart data={stableSeries.map((p) => ({ ...p, bridged: macro?.series.bridged_stablecoin.find((b) => b.date === p.date)?.value }))}>
+                <CartesianGrid stroke="rgba(10,23,20,0.08)" />
+                <XAxis dataKey="date" hide />
+                <YAxis
+                  yAxisId="left"
+                  width={64}
+                  tickFormatter={(v) => formatUsd(Number(v))}
+                  tick={{ fontSize: 11, fontFamily: "var(--font-geist-mono)" }}
+                />
+                <YAxis
+                  yAxisId="right"
+                  orientation="right"
+                  width={64}
+                  tickFormatter={(v) => formatUsd(Number(v))}
+                  tick={{ fontSize: 11, fontFamily: "var(--font-geist-mono)" }}
+                />
+                <Tooltip />
+                <Legend />
+                <Line yAxisId="left" dataKey="value" stroke="#15806C" dot={false} name="Stablecoin supply" />
+                <Line yAxisId="right" dataKey="bridged" stroke="#0A1714" dot={false} name="Bridged stables" />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="micro">TVL / borrow / revenue share · 4-protocol denominator</div>
+        <div className="mt-4 h-64">
+          <ResponsiveContainer>
+            <BarChart data={shareChart}>
+              <CartesianGrid stroke="rgba(10,23,20,0.08)" />
+              <XAxis dataKey="name" />
+              <YAxis />
+              <Tooltip />
+              <Legend />
+              <Bar dataKey="tvl" fill="#0DC3A4" name="TVL share %" />
+              <Bar dataKey="borrow" fill="#0A1714" name="Borrow share %" />
+              <Bar dataKey="revenue" fill="#B5A1DF" name="Revenue share %" />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+        <p className="mt-3 text-[14px]">
+          NAVI earns {navi?.revenue_share_pct.value?.toFixed(1) ?? "—"}% of revenue on{" "}
+          {navi?.tvl_share_pct.value?.toFixed(1) ?? "—"}% of TVL → spread{" "}
+          {spread === null ? "—" : `${spread >= 0 ? "+" : ""}${spread.toFixed(1)} pp`}
+        </p>
+      </section>
+
+      <section className="grid gap-4 md:grid-cols-3">
+        <div className="card">
+          <div className="micro">SUI spot</div>
+          <MetricValue metric={macro?.sui_price_usd} privacy={privacy} kind="price" />
+          <div className="num mt-2 text-[12px]">
+            24h <MetricValue metric={macro?.sui_price_24h_pct} privacy={false} kind="pct" showPill={false} /> · 7d{" "}
+            <MetricValue metric={macro?.sui_price_7d_pct} privacy={false} kind="pct" showPill={false} />
+          </div>
+        </div>
+        <div className="card">
+          <div className="micro">DEX volume 24h</div>
+          <MetricValue metric={macro?.dex_volume_24h_usd} privacy={privacy} />
+        </div>
+        <div className="card">
+          <div className="micro">Wormhole 7d net (Estimated)</div>
+          <MetricValue metric={macro?.net_bridge_flow_7d_usd} privacy={privacy} />
+          <div className="mt-2 text-[12px] text-[var(--ink-muted)]">
+            Aggregator 7d volume{" "}
+            <MetricValue metric={macro?.bridge_aggregator_volume_7d_usd} privacy={privacy} showPill={false} />
+          </div>
+        </div>
+      </section>
+
+      <section className="card table-wrap">
+        <div className="micro mb-3">NAVI sub-product mix</div>
+        <table>
+          <thead>
+            <tr>
+              <th>Product</th>
+              <th className="num">TVL</th>
+              <th className="num">7d Δ</th>
+              <th className="num">30d Δ</th>
+              <th className="num">30d Revenue</th>
+            </tr>
+          </thead>
+          <tbody>
+            {navi?.sub_products?.map((sp) => (
+              <tr key={sp.id}>
+                <td>{sp.name}</td>
+                <td className="num">
+                  <MetricValue metric={sp.tvl_usd} privacy={privacy} showPill={false} />
+                </td>
+                <td className="num">
+                  <MetricValue metric={sp.tvl_7d_pct} privacy={false} kind="pct" showPill={false} />
+                </td>
+                <td className="num">
+                  <MetricValue metric={sp.tvl_30d_pct} privacy={false} kind="pct" showPill={false} />
+                </td>
+                <td className="num">
+                  <MetricValue metric={sp.revenue_30d_usd} privacy={privacy} showPill={false} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+    </div>
+  );
+}
+
+function SubsidyView({
+  payload,
+  privacy,
+  now,
+}: {
+  payload: DashboardPayload;
+  privacy: boolean;
+  now: number;
+}) {
+  const campaigns = payload.sections.subsidies.data ?? [];
+  const protocols = payload.sections.protocols.data ?? [];
+  const pools = payload.sections.pools.data ?? [];
+  const active = campaigns.filter((c) => c.status === "active");
+  const ended = campaigns.filter((c) => c.status === "ended");
+  const totalUsd = active.reduce((a, c) => a + (c.daily_burn_usd.value ?? 0), 0);
+  const totalSui = active.reduce((a, c) => a + (c.daily_burn_sui.value ?? 0), 0);
+  const naviUsd = active.filter((c) => c.protocol_id === "navi").reduce((a, c) => a + (c.daily_burn_usd.value ?? 0), 0);
+  const competitor = active
+    .filter((c) => c.protocol_id !== "navi")
+    .sort((a, b) => (a.days_remaining.value ?? 999) - (b.days_remaining.value ?? 999))[0];
+  const ratios = protocols
+    .map((p) => ({ id: p.id, name: p.name, ratio: p.subsidy_to_revenue_ratio.value }))
+    .filter((r) => r.ratio !== null)
+    .sort((a, b) => (b.ratio ?? 0) - (a.ratio ?? 0));
+
+  const split = pools
+    .filter((p) => ["usdc", "usdsui", "sui", "lst", "btc"].includes(p.asset_class))
+    .slice(0, 20)
+    .map((p) => ({
+      name: `${p.protocol_id} ${p.asset_symbol}${p.pool_label.includes("wUSDC") || p.asset_symbol !== p.pool_label.split(" ").at(-1) ? ` ${p.pool_id.slice(-4)}` : ""}`,
+      base: p.base_supply_apy_pct.value ?? 0,
+      incentive: p.incentive_supply_apy_pct.value ?? 0,
+      share:
+        p.total_supply_apy_pct.value && p.incentive_supply_apy_pct.value !== null
+          ? (p.incentive_supply_apy_pct.value / p.total_supply_apy_pct.value) * 100
+          : 0,
+    }));
+
+  return (
+    <div className="flex flex-col gap-8">
+      <section className="grid gap-4 md:grid-cols-4">
+        <div className="card">
+          <div className="micro">Total active subsidies</div>
+          <div className="num mt-2 text-[22px]">{privacy ? "••••" : `${formatUsd(totalUsd)}/day`}</div>
+          <div className="num text-[12px] text-[var(--ink-muted)]">{privacy ? "••••" : `${totalSui.toFixed(2)} SUI/day`}</div>
+        </div>
+        <div className="card">
+          <div className="micro">NAVI share of subsidies</div>
+          <div className="num mt-2 text-[22px]">
+            {totalUsd > 0 ? `${((naviUsd / totalUsd) * 100).toFixed(1)}%` : "0.00%"}
+          </div>
+        </div>
+        <div className="card">
+          <div className="micro">Nearest competitor cliff</div>
+          {competitor ? (
+            <>
+              <div className="num mt-2 text-[22px]">
+                {countdownParts(competitor.end_utc, now).days}d {countdownParts(competitor.end_utc, now).hours}h
+              </div>
+              <div className="text-[12px] text-[var(--ink-muted)]">
+                {competitor.protocol_id} · {competitor.target_pool} · {formatEt(competitor.end_utc)}
+              </div>
+            </>
+          ) : (
+            <div className="mt-2">—</div>
+          )}
+        </div>
+        <div className="card">
+          <div className="micro">Highest subsidy-to-revenue</div>
+          <div className="num mt-2 text-[22px]">
+            {ratios[0] ? `${ratios[0].ratio!.toFixed(1)}×` : "—"}
+          </div>
+          <div className="text-[12px]">{ratios[0]?.name ?? "Unavailable"}</div>
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="micro">Expiry cliff countdown</div>
+        <div className="mt-4 grid gap-3 md:grid-cols-2">
+          {active
+            .slice()
+            .sort((a, b) => (a.days_remaining.value ?? 999) - (b.days_remaining.value ?? 999))
+            .map((c) => {
+              const cd = countdownParts(c.end_utc, now);
+              const tag = cd.days <= 14 ? "Capture window" : cd.days <= 21 ? "Prepare" : "Active";
+              return (
+                <div
+                  key={c.campaign_id}
+                  className={`rounded-lg border p-4 ${cd.days <= 14 ? "border-[var(--warning)]" : "border-[var(--hairline)]"}`}
+                >
+                  <div className="flex justify-between">
+                    <div>
+                      <div className="text-[14px]">{c.name}</div>
+                      <div className="text-[12px] text-[var(--ink-muted)]">
+                        {c.protocol_id} · {c.source} · {c.target_pool}
+                      </div>
+                    </div>
+                    <div className="num text-right text-[20px]">
+                      {cd.days}d {cd.hours}h
+                    </div>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-2 text-[12px]">
+                    <span className="rounded-full bg-[var(--mint-wash)] px-2 py-0.5">{tag}</span>
+                    <span className="num">Ends {formatEt(c.end_utc)}</span>
+                  </div>
+                  <div className="mt-2 grid grid-cols-2 gap-2 text-[12px]">
+                    <div>
+                      Daily burn{" "}
+                      <span className="num">
+                        {privacy ? "••••" : c.daily_burn_usd.value === null ? "—" : formatUsd(c.daily_burn_usd.value)}
+                      </span>
+                    </div>
+                    <div>
+                      Remaining{" "}
+                      <span className="num">
+                        {privacy
+                          ? "••••"
+                          : c.remaining_budget_sui.value === null
+                            ? "—"
+                            : `${c.remaining_budget_sui.value.toFixed(0)} SUI`}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+        </div>
+        {ended.length ? (
+          <details className="mt-4">
+            <summary>Recently ended</summary>
+            {ended.map((c) => (
+              <div key={c.campaign_id} className="mt-2 text-[13px]">
+                {c.name} · Ended
+              </div>
+            ))}
+          </details>
+        ) : null}
+      </section>
+
+      <section className="card">
+        <div className="micro">Base APR vs Incentive APR</div>
+        <div className="mt-4" style={{ height: Math.max(320, split.length * 28) }}>
+          <ResponsiveContainer>
+            <BarChart data={split} layout="vertical" margin={{ left: 16, right: 16 }}>
+              <CartesianGrid stroke="rgba(10,23,20,0.08)" />
+              <XAxis type="number" />
+              <YAxis type="category" dataKey="name" width={110} interval={0} tick={{ fontSize: 11 }} />
+              <Tooltip />
+              <Legend />
+              <Bar dataKey="base" stackId="a" fill="#0DC3A4" name="Base APR" />
+              <Bar dataKey="incentive" stackId="a" fill="#B5A1DF" name="Incentive APR" />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </section>
+
+      <section className="card table-wrap">
+        <div className="micro mb-3">Subsidy-to-revenue efficiency · protocol-level ratio uses 30d revenue ÷ 30</div>
+        <table>
+          <thead>
+            <tr>
+              <th>Protocol</th>
+              <th>Campaign</th>
+              <th>Target</th>
+              <th className="num">Daily burn</th>
+              <th>Expiry</th>
+              <th className="num">Incentive APR</th>
+              <th className="num">Incentive share</th>
+              <th className="num">Subsidy/Revenue</th>
+              <th className="num">TVL at risk</th>
+            </tr>
+          </thead>
+          <tbody>
+            {campaigns.map((c) => (
+              <tr key={c.campaign_id}>
+                <td>{c.protocol_id}</td>
+                <td className="num text-[12px]">{c.campaign_id.slice(0, 10)}…</td>
+                <td>{c.target_pool}</td>
+                <td className="num">
+                  <MetricValue metric={c.daily_burn_usd} privacy={privacy} showPill={false} />
+                </td>
+                <td className="num">{formatEt(c.end_utc)}</td>
+                <td className="num">
+                  <MetricValue metric={c.incentive_apr_pct} privacy={false} kind="pctPlain" showPill={false} />
+                </td>
+                <td className="num">
+                  <MetricValue metric={c.incentive_share_pct} privacy={false} kind="pctPlain" showPill={false} />
+                </td>
+                <td className="num">
+                  <MetricValue metric={c.subsidy_to_revenue_ratio} privacy={false} kind="ratio" showPill={false} />
+                </td>
+                <td className="num">
+                  <MetricValue metric={c.tvl_at_risk_usd} privacy={privacy} showPill={false} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+    </div>
+  );
+}
+
+function PoolsView({ payload, privacy }: { payload: DashboardPayload; privacy: boolean }) {
+  const pools = payload.sections.pools.data ?? [];
+  const [asset, setAsset] = useState<"all" | "usdc" | "usdsui" | "sui" | "lst" | "btc">("usdc");
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search).get("asset")?.toUpperCase();
+    if (!q) return;
+    if (q === "USDC") setAsset("usdc");
+    else if (q === "USDSUI") setAsset("usdsui");
+    else if (q === "SUI") setAsset("sui");
+    else if (["VSUI", "SSUI", "HASUI", "LST", "LSTS"].includes(q)) setAsset("lst");
+    else if (["HBTC", "WBTC", "BTC"].includes(q)) setAsset("btc");
+  }, []);
+  const [sortKey, setSortKey] = useState<
+    "supplied_usd" | "utilization_pct" | "total_supply_apy_pct" | "asset_symbol"
+  >("supplied_usd");
+  const [dir, setDir] = useState<"asc" | "desc">("desc");
+  const [hideDust, setHideDust] = useState(true);
+
+  const filtered = pools.filter((p) => {
+    if (asset !== "all" && p.asset_class !== asset) return false;
+    if (hideDust && (p.supplied_usd.value ?? 0) < 100_000 && p.supplied_usd.value !== null) return false;
+    return true;
+  });
+
+  const sorted = [...filtered].sort((a, b) => {
+    const av = sortKey === "asset_symbol" ? a.asset_symbol : a[sortKey].value;
+    const bv = sortKey === "asset_symbol" ? b.asset_symbol : b[sortKey].value;
+    const aUn = av === null || av === undefined;
+    const bUn = bv === null || bv === undefined;
+    if (aUn && bUn) return 0;
+    if (aUn) return 1;
+    if (bUn) return -1;
+    if (typeof av === "string" && typeof bv === "string") {
+      return dir === "asc" ? av.localeCompare(bv) : bv.localeCompare(av);
+    }
+    return dir === "asc" ? Number(av) - Number(bv) : Number(bv) - Number(av);
+  });
+
+  const protocols: ProtocolId[] = ["navi", "suilend", "fluid", "current"];
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-wrap gap-2">
+        {(
+          [
+            ["all", "All"],
+            ["usdc", "USDC"],
+            ["usdsui", "USDSUI"],
+            ["sui", "SUI"],
+            ["lst", "LSTs"],
+            ["btc", "BTC"],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setAsset(id)}
+            className={`rounded-lg px-3 py-1.5 text-[13px] ${
+              asset === id ? "bg-[var(--mint-wash)] text-[var(--deep-teal)]" : "border border-[var(--hairline)]"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+        <button
+          type="button"
+          onClick={() => setHideDust((v) => !v)}
+          className="rounded-lg border border-[var(--hairline)] px-3 py-1.5 text-[13px]"
+        >
+          {hideDust ? "Show dust pools" : "Hide dust pools"}
+        </button>
+      </div>
+
+      {asset !== "all" ? (
+        <section className="grid gap-3 md:grid-cols-4">
+          {protocols.map((id) => {
+            const rows = filtered.filter((p) => p.protocol_id === id);
+            if (!rows.length) {
+              return (
+                <div key={id} className="card">
+                  <div className="micro">{id}</div>
+                  <div className="mt-3 text-[14px]">No pool</div>
+                </div>
+              );
+            }
+            const supplied = rows.reduce((a, r) => a + (r.supplied_usd.value ?? 0), 0);
+            const best = rows[0];
+            return (
+              <div key={id} className={`card ${id === "navi" ? "bg-[var(--mint-wash)]" : ""}`}>
+                <div className="micro">{id}</div>
+                <div className="num mt-2 text-[20px]">{privacy ? "••••" : formatUsd(supplied)}</div>
+                <div className="mt-2 text-[12px]">
+                  Total APY{" "}
+                  <MetricValue metric={best.total_supply_apy_pct} privacy={false} kind="pctPlain" />
+                </div>
+                <div className="mt-1 text-[12px]">
+                  Users {best.users.value === null ? "—" : best.users.value.toLocaleString("en-US")}{" "}
+                  <ProvenancePill provenance={best.users.provenance} title={best.users.reason ?? best.users.method ?? undefined} />
+                </div>
+              </div>
+            );
+          })}
+        </section>
+      ) : null}
+
+      <section className="card table-wrap">
+        <table>
+          <thead>
+            <tr>
+              {(
+                [
+                  ["asset_symbol", "Asset / Pool"],
+                  ["supplied_usd", "Supplied"],
+                  ["utilization_pct", "Utilization"],
+                  ["total_supply_apy_pct", "Total APY"],
+                ] as const
+              ).map(([key, label]) => (
+                <th
+                  key={key}
+                  className={key === "asset_symbol" ? "" : "num"}
+                  onClick={() => {
+                    if (sortKey === key) setDir(dir === "asc" ? "desc" : "asc");
+                    else {
+                      setSortKey(key);
+                      setDir("desc");
+                    }
+                  }}
+                >
+                  {label}
+                </th>
+              ))}
+              <th className="num">Borrows</th>
+              <th className="num">Base APY</th>
+              <th className="num">Incentive APY</th>
+              <th>Users</th>
+              <th>Provenance</th>
+            </tr>
+          </thead>
+          <tbody>
+            {sorted.map((row) => (
+              <PoolTableRow key={row.pool_id} row={row} privacy={privacy} />
+            ))}
+          </tbody>
+        </table>
+      </section>
+    </div>
+  );
+}
+
+function PoolTableRow({ row, privacy }: { row: PoolRow; privacy: boolean }) {
+  const util = row.utilization_pct.value;
+  return (
+    <tr className={row.protocol_id === "navi" ? "navi-row" : ""}>
+      <td>
+        <span className="mr-2 inline-block h-2 w-2 rounded-full" style={{ background: PROTOCOL_COLOR[row.protocol_id] }} />
+        {row.asset_symbol}
+        <div className="text-[11px] text-[var(--ink-muted)]">{row.pool_label}</div>
+      </td>
+      <td className="num">
+        <MetricValue metric={row.supplied_usd} privacy={privacy} showPill={false} />
+      </td>
+      <td className="num">
+        <MetricValue metric={row.utilization_pct} privacy={false} kind="pctPlain" showPill={false} />
+        {util !== null && util > 85 ? (
+          <span className="ml-1 text-[11px] text-[var(--warning)]">bottleneck</span>
+        ) : null}
+      </td>
+      <td className="num">
+        <MetricValue metric={row.total_supply_apy_pct} privacy={false} kind="pctPlain" showPill={false} />
+      </td>
+      <td className="num">
+        <MetricValue metric={row.borrows_usd} privacy={privacy} showPill={false} />
+      </td>
+      <td className="num">
+        <MetricValue metric={row.base_supply_apy_pct} privacy={false} kind="pctPlain" showPill={false} />
+      </td>
+      <td className="num">
+        <MetricValue metric={row.incentive_supply_apy_pct} privacy={false} kind="pctPlain" showPill={false} />
+      </td>
+      <td>
+        <span className="num">{row.users.value === null ? "—" : row.users.value.toLocaleString("en-US")}</span>
+        <div>
+          <ProvenancePill provenance={row.users.provenance} title={row.users.reason ?? row.users.method ?? undefined} />
+        </div>
+        <div className="text-[11px] text-[var(--ink-muted)]">{row.users.label}</div>
+      </td>
+      <td>
+        <ProvenancePill provenance={row.provenance} />
+      </td>
+    </tr>
+  );
+}
+
+function MethodologyView({ payload }: { payload: DashboardPayload }) {
+  const engine = payload.decision_engine;
+  return (
+    <div className="flex flex-col gap-8">
+      <section className="card table-wrap">
+        <div className="micro mb-3">Live data adapter status</div>
+        <table>
+          <thead>
+            <tr>
+              <th>Source</th>
+              <th>Endpoints</th>
+              <th>Status</th>
+              <th className="num">Latency</th>
+              <th>Fallback</th>
+              <th>Fields</th>
+            </tr>
+          </thead>
+          <tbody>
+            {payload.meta.sources.map((s) => (
+              <tr key={s.key}>
+                <td>{s.name}</td>
+                <td className="text-[11px]">{s.endpoints.join(" · ")}</td>
+                <td>
+                  <ProvenancePill provenance={s.status} />
+                </td>
+                <td className="num">{s.latency_ms} ms</td>
+                <td className="text-[12px]">{s.fallback ?? s.error ?? "—"}</td>
+                <td className="text-[12px]">{s.fields.join(", ")}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <ul className="mt-4 space-y-1 text-[13px] text-[var(--ink-muted)]">
+          {Object.entries(payload.sections).map(([key, section]) => (
+            <li key={key}>
+              {key}: {section.status} · {section.latencyMs} ms · fetched {formatEt(section.fetchedAt)}
+              {section.warnings?.length ? ` · ${section.warnings.join(" | ")}` : ""}
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="card table-wrap">
+        <div className="micro mb-3">Decision engine · config {engine.config_version}</div>
+        <table>
+          <thead>
+            <tr>
+              <th>Rule</th>
+              <th>Input</th>
+              <th className="num">Points</th>
+              <th>Provenance</th>
+            </tr>
+          </thead>
+          <tbody>
+            {engine.pillars.flatMap((p) =>
+              p.sub_metrics.map((s) => (
+                <tr key={s.id}>
+                  <td>
+                    {s.rule_id} {s.name}
+                  </td>
+                  <td className="num">
+                    {s.input_value.value === null ? "—" : s.input_value.value.toFixed(2)}
+                  </td>
+                  <td className="num">
+                    {s.points === null ? "—" : `${s.points} / ${s.max}`}
+                  </td>
+                  <td>
+                    <ProvenancePill provenance={s.available ? s.input_value.provenance : "unavailable"} />
+                  </td>
+                </tr>
+              )),
+            )}
+          </tbody>
+        </table>
+      </section>
+
+      <section className="card text-[14px] leading-6">
+        <div className="micro mb-3">Scope, utilization, and dedup</div>
+        <p>
+          NAVI Protocol scope is Lending + Volo LST + Volo Vault + NAVI Curator. Total TVL is marked Estimated
+          because vault deposits already inside NAVI Lending cannot be identified from keyless APIs, so overlap is
+          disclosed rather than silently double-counted or dropped.
+        </p>
+        <p className="mt-3">
+          Protocol utilization from DefiLlama uses borrowed ÷ (TVL + borrowed) because DefiLlama TVL excludes
+          borrowed assets. NAVI pool utilization uses native supplied and borrowed amounts. NAVI Open API
+          totalSupplyAmount and borrowedAmount are always scaled by 1e9, regardless of token.decimals.
+        </p>
+        <p className="mt-3">
+          Fluid Sui TVL and growth come from chainTvls.Sui.tvl on /protocol/fluid-lending. Current Finance yields
+          project string is “current”, not “current-lending”. Fluid USDC incentive APR is joined from Merkl v4
+          chainId=5. Borrow APY for competitors is Unavailable because yields.llama.fi/poolsBorrow returns HTTP 402.
+        </p>
+        <p className="mt-3">
+          User counts: NAVI active users from Open API; NAVI per-pool figures are cumulative on-chain accounts;
+          Suilend shows Main Market obligations (not unique wallets); Fluid and Current are Unavailable. Missing
+          values render as — with an Unavailable badge.
+        </p>
+        <p className="mt-3">Change log: decision_engine.config_version {engine.config_version}.</p>
+      </section>
+    </div>
+  );
+}

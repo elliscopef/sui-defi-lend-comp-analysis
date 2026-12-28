@@ -1,0 +1,64 @@
+export interface FetchOk<T> {
+  ok: true;
+  data: T;
+  latencyMs: number;
+  status: number;
+}
+
+export interface FetchFail {
+  ok: false;
+  error: string;
+  latencyMs: number;
+  status: number | null;
+}
+
+export type FetchResult<T> = FetchOk<T> | FetchFail;
+
+const DEFAULT_HEADERS = {
+  Accept: "application/json",
+  "Accept-Encoding": "gzip",
+  "User-Agent": "NAVI-Intel/1.0 (private executive dashboard)",
+};
+
+export async function fetchJson<T>(
+  url: string,
+  timeoutMs: number,
+  init?: RequestInit,
+): Promise<FetchResult<T>> {
+  const started = Date.now();
+  try {
+    const res = await fetch(url, {
+      ...init,
+      headers: { ...DEFAULT_HEADERS, ...(init?.headers ?? {}) },
+      cache: "no-store",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const latencyMs = Date.now() - started;
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: `HTTP ${res.status} ${res.statusText}`.trim(),
+        latencyMs,
+        status: res.status,
+      };
+    }
+    const data = (await res.json()) as T;
+    return { ok: true, data, latencyMs, status: res.status };
+  } catch (err) {
+    const latencyMs = Date.now() - started;
+    const message = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: message, latencyMs, status: null };
+  }
+}
+
+export async function postJson<T>(
+  url: string,
+  body: unknown,
+  timeoutMs: number,
+): Promise<FetchResult<T>> {
+  return fetchJson<T>(url, timeoutMs, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
