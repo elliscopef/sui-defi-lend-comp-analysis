@@ -17,9 +17,11 @@ const LABELS: Record<Provenance, string> = {
 export function ProvenancePill({
   provenance,
   title,
+  label,
 }: {
   provenance: Provenance;
   title?: string;
+  label?: string | null;
 }) {
   return (
     <span
@@ -29,7 +31,7 @@ export function ProvenancePill({
       {provenance === "live" ? (
         <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#0DC3A4]" />
       ) : null}
-      {LABELS[provenance]}
+      {label || LABELS[provenance]}
     </span>
   );
 }

@@ -1,0 +1,162 @@
+import { ENDPOINTS } from "../endpoints";
+
+const PAGE_SIZE = 50;
+const REQUEST_TIMEOUT_MS = 25_000;
+const MAX_RETRIES = 5;
+
+export interface GraphqlOwner {
+  __typename?: string;
+  address?: { address?: string };
+}
+
+export interface GraphqlObjectNode {
+  address: string;
+  owner?: GraphqlOwner | null;
+  asMoveObject?: {
+    contents?: {
+      type?: { repr?: string };
+      json?: Record<string, unknown> | null;
+    } | null;
+  } | null;
+}
+
+interface ObjectsPage {
+  data?: {
+    objects?: {
+      pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+      nodes?: GraphqlObjectNode[];
+    };
+  };
+  errors?: Array<{ message?: string }>;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function ownerAddress(owner: GraphqlOwner | null | undefined): string | null {
+  const kind = owner?.__typename;
+  if (kind !== "AddressOwner" && kind !== "ConsensusAddressOwner") return null;
+  return owner?.address?.address ?? null;
+}
+
+export async function graphqlQuery<T>(
+  query: string,
+  variables?: Record<string, unknown>,
+): Promise<T> {
+  let lastError = "GraphQL request failed";
+  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    try {
+      const res = await fetch(ENDPOINTS.suiGraphql, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "User-Agent": "NAVI-Intel/1.0 (private executive dashboard)",
+        },
+        body: JSON.stringify({ query, variables }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (res.status === 429 || res.status >= 500) {
+        lastError = `HTTP ${res.status}`;
+        await sleep(400 * 2 ** attempt);
+        continue;
+      }
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} ${res.statusText}`.trim());
+      }
+      const json = (await res.json()) as T & { errors?: Array<{ message?: string }> };
+      if (json.errors?.length) {
+        lastError = json.errors.map((e) => e.message ?? "GraphQL error").join("; ");
+        await sleep(300 * 2 ** attempt);
+        continue;
+      }
+      return json;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      await sleep(300 * 2 ** attempt);
+    }
+  }
+  throw new Error(lastError);
+}
+
+const OBJECTS_QUERY = `
+query ObjectsByType($type: String!, $after: String) {
+  objects(first: ${PAGE_SIZE}, after: $after, filter: { type: $type }) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      address
+      owner {
+        __typename
+        ... on AddressOwner { address { address } }
+        ... on ConsensusAddressOwner { address { address } }
+        ... on ObjectOwner { address { address } }
+      }
+      asMoveObject { contents { type { repr } json } }
+    }
+  }
+}`;
+
+export async function paginateObjectsByType(
+  type: string,
+  onPage: (nodes: GraphqlObjectNode[]) => void,
+): Promise<{ pages: number; objects: number; complete: boolean }> {
+  let after: string | null = null;
+  let pages = 0;
+  let objects = 0;
+  for (;;) {
+    const payload: ObjectsPage = await graphqlQuery<ObjectsPage>(OBJECTS_QUERY, { type, after });
+    const conn = payload.data?.objects;
+    if (!conn) throw new Error(`GraphQL objects page missing for type scan`);
+    const nodes = conn.nodes ?? [];
+    onPage(nodes);
+    pages += 1;
+    objects += nodes.length;
+    if (!conn.pageInfo?.hasNextPage) {
+      return { pages, objects, complete: true };
+    }
+    const cursor = conn.pageInfo.endCursor;
+    if (!cursor) throw new Error("GraphQL pagination cursor missing");
+    after = cursor;
+  }
+}
+
+export async function fetchObjectJson(address: string): Promise<{
+  type: string | null;
+  json: Record<string, unknown> | null;
+}> {
+  const payload = await graphqlQuery<{
+    data?: {
+      object?: {
+        asMoveObject?: { contents?: { type?: { repr?: string }; json?: Record<string, unknown> } };
+      } | null;
+    };
+  }>(
+    `query($address: String!) {
+      object(address: $address) {
+        asMoveObject { contents { type { repr } json } }
+      }
+    }`,
+    { address },
+  );
+  const contents = payload.data?.object?.asMoveObject?.contents;
+  return {
+    type: contents?.type?.repr ?? null,
+    json: contents?.json ?? null,
+  };
+}
+
+export async function fetchCoinSymbol(coinType: string): Promise<string | null> {
+  try {
+    const payload = await graphqlQuery<{
+      data?: { coinMetadata?: { symbol?: string | null } | null };
+    }>(
+      `query($coinType: String!) { coinMetadata(coinType: $coinType) { symbol } }`,
+      { coinType },
+    );
+    return payload.data?.coinMetadata?.symbol ?? null;
+  } catch {
+    return null;
+  }
+}

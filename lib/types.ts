@@ -122,6 +122,7 @@ export interface ProtocolRow {
     method: string | null;
     reason: string | null;
     label: string;
+    badge?: string | null;
   };
   sub_products?: SubProduct[];
   series: {
@@ -164,6 +165,8 @@ export interface PoolUserCount {
   reason: string | null;
   label: string;
   borrowers?: number | null;
+  badge?: string | null;
+  borrower_reason?: string | null;
 }
 
 export interface PoolRow {
@@ -273,4 +276,24 @@ export interface UserCountMatrix {
   fluid_users: Metric;
   current_users: Metric;
   navi_pool_depositors: Record<string, { depositors: number; borrowers: number }>;
+  onchain_index?: {
+    status: "idle" | "scanning" | "ready" | "error";
+    fetched_at: string | null;
+    scan_ms: number | null;
+    error: string | null;
+    protocols: Record<
+      "suilend" | "fluid" | "current",
+      {
+        unique_users: number | null;
+        unique_suppliers: number | null;
+        unique_borrowers: number | null;
+        coverage: string;
+        reason: string | null;
+        method: string;
+        scan_ms: number;
+        fetched_at: string | null;
+        objects_scanned: number;
+      }
+    >;
+  };
 }

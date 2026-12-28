@@ -26,6 +26,10 @@ import type {
   UserCountMatrix,
 } from "./types";
 import { ENDPOINTS } from "./endpoints";
+import { lookupPoolUsers } from "./user-index/scan";
+import { getUserIndexSnapshot } from "./user-index/store";
+import { poolKeyForSymbol } from "./user-index/symbols";
+import type { IndexedProtocolId, ScanCoverage, UserIndexSnapshot } from "./user-index/types";
 
 const PROTOCOL_META: Record<ProtocolId, { name: string; slug: string }> = {
   navi: { name: "NAVI Protocol", slug: "navi-lending" },
@@ -1253,7 +1257,7 @@ export function buildDashboardPayload(
     ], ["campaigns", "APR", "daily burn", "endTimestamp"]),
     health("sui_rpc", "Sui Mainnet GraphQL", [bundle.graphqlUsers, bundle.graphqlPools], 900, [
       ENDPOINTS.suiGraphql,
-    ], ["NAVI cumulative users", "per-pool accounts", "Suilend obligations"]),
+    ], ["NAVI cumulative users", "per-pool accounts", "Suilend/Current/Fluid on-chain unique wallets"]),
     health("wormhole", "Wormhole Scan", [bundle.wormhole7d, bundle.wormhole30d], 3600, [
       ENDPOINTS.wormhole7d,
       ENDPOINTS.wormhole30d,
@@ -1264,7 +1268,7 @@ export function buildDashboardPayload(
   const failed = sectionsOk.filter((s) => s === null).length;
   const overallStatus = failed === 0 ? (warningsMacro.length || warningsPools.length ? "partial" : "ok") : failed >= 3 ? "error" : "partial";
 
-  return {
+  return applyUserIndex({
     valuationTimestampUtc: nowIso,
     totalRefreshMs: Date.now() - bundle.startedAt,
     overallStatus,
@@ -1314,7 +1318,149 @@ export function buildDashboardPayload(
       ),
     },
     decision_engine: decision,
-  };
+  });
+}
+
+function coverageProvenance(coverage: ScanCoverage, fetchedAt: string | null): Provenance {
+  if (coverage === "complete") {
+    if (fetchedAt && Date.now() - Date.parse(fetchedAt) > 6 * 60 * 60 * 1000) return "stale";
+    return "live";
+  }
+  if (coverage === "partial") return "estimated";
+  return "unavailable";
+}
+
+function coverageBadge(coverage: ScanCoverage): string {
+  if (coverage === "complete") return "On-chain";
+  if (coverage === "partial") return "Partial";
+  if (coverage === "scanning") return "Scanning";
+  return "Unavailable";
+}
+
+function scanningReason(snapshot: UserIndexSnapshot): string {
+  if (snapshot.status === "scanning" || snapshot.status === "idle") {
+    return "On-chain user index scan in progress; page loads do not wait for the full enumeration";
+  }
+  return snapshot.error ?? "On-chain user index unavailable";
+}
+
+export function applyUserIndex(payload: DashboardPayload): DashboardPayload {
+  const snapshot = getUserIndexSnapshot();
+  const users = payload.sections.users.data;
+  if (users) {
+    users.onchain_index = {
+      status: snapshot.status,
+      fetched_at: snapshot.fetched_at,
+      scan_ms: snapshot.scan_ms,
+      error: snapshot.error,
+      protocols: {
+        suilend: snapshot.protocols.suilend,
+        fluid: snapshot.protocols.fluid,
+        current: snapshot.protocols.current,
+      },
+    };
+    const fluid = snapshot.protocols.fluid;
+    const current = snapshot.protocols.current;
+    users.fluid_users = metric(
+      fluid.unique_users,
+      "count",
+      coverageProvenance(fluid.coverage, fluid.fetched_at),
+      "sui_rpc",
+      fluid.fetched_at,
+      {
+        method: fluid.method || undefined,
+        reason: fluid.reason ?? scanningReason(snapshot),
+      },
+    );
+    users.current_users = metric(
+      current.unique_users,
+      "count",
+      coverageProvenance(current.coverage, current.fetched_at),
+      "sui_rpc",
+      current.fetched_at,
+      {
+        method: current.method || undefined,
+        reason: current.reason ?? scanningReason(snapshot),
+      },
+    );
+  }
+
+  const protocols = payload.sections.protocols.data;
+  if (protocols) {
+    for (const row of protocols) {
+      if (row.id !== "suilend" && row.id !== "fluid" && row.id !== "current") continue;
+      const agg = snapshot.protocols[row.id];
+      const coverage = agg.coverage === "unavailable" && (snapshot.status === "scanning" || snapshot.status === "idle")
+        ? "scanning"
+        : agg.coverage;
+      row.users = {
+        value: agg.unique_users,
+        kind: agg.unique_users === null ? null : "unique",
+        provenance: coverageProvenance(coverage === "scanning" ? "unavailable" : coverage, agg.fetched_at),
+        source: "sui_rpc",
+        method: agg.method || null,
+        reason: agg.reason ?? (agg.unique_users === null ? scanningReason(snapshot) : null),
+        label:
+          row.id === "fluid"
+            ? "Unique vault position owners (Partial)"
+            : "Unique wallets (on-chain)",
+        badge: coverageBadge(coverage),
+      };
+    }
+  }
+
+  const pools = payload.sections.pools.data;
+  if (pools) {
+    for (const pool of pools) {
+      if (pool.protocol_id !== "suilend" && pool.protocol_id !== "fluid" && pool.protocol_id !== "current") {
+        continue;
+      }
+      const protocol = pool.protocol_id as IndexedProtocolId;
+      const hit = lookupPoolUsers(snapshot, protocol, pool.asset_symbol);
+      const scanning = snapshot.status === "scanning" || snapshot.status === "idle";
+      if (!hit) {
+        pool.users = {
+          value: null,
+          kind: null,
+          provenance: "unavailable",
+          source: "sui_rpc",
+          method: snapshot.protocols[protocol].method || null,
+          reason: scanning
+            ? scanningReason(snapshot)
+            : snapshot.protocols[protocol].reason ??
+              `No on-chain reserve matched symbol ${poolKeyForSymbol(pool.asset_symbol)}`,
+          label: "Users",
+          borrowers: null,
+          badge: scanning ? "Scanning" : "Unavailable",
+        };
+        continue;
+      }
+      const supplierCoverage = hit.supplier_coverage;
+      pool.users = {
+        value: hit.suppliers,
+        kind: hit.suppliers === null ? null : "unique",
+        provenance: coverageProvenance(supplierCoverage, snapshot.protocols[protocol].fetched_at),
+        source: "sui_rpc",
+        method:
+          protocol === "fluid"
+            ? "Fluid fToken suppliers Unavailable; borrowers are unique vault position owners with open debt"
+            : "Unique wallets with a non-zero supply or borrow on this reserve, joined from owner caps",
+        reason: hit.supplier_reason,
+        label:
+          hit.borrowers === null
+            ? "Unique suppliers"
+            : `Unique suppliers · borrowers ${hit.borrowers.toLocaleString("en-US")}`,
+        borrowers: hit.borrowers,
+        borrower_reason: hit.borrower_reason,
+        badge:
+          supplierCoverage === "unavailable" && hit.borrower_coverage === "complete"
+            ? "Partial"
+            : coverageBadge(supplierCoverage === "unavailable" ? hit.borrower_coverage : supplierCoverage),
+      };
+    }
+  }
+
+  return payload;
 }
 
 function health(
