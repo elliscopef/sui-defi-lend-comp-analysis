@@ -154,7 +154,7 @@ export function joinMerklToFluidUsdc(
     incentive = merklFluidUsdcApr;
     joinedMerkl = true;
   } else if (pool.apyReward === null || pool.apyReward === undefined) {
-    incentive = 0;
+    incentive = null;
   } else {
     incentive = pool.apyReward;
   }
@@ -167,7 +167,16 @@ export function joinMerklToFluidUsdc(
       joinedMerkl,
     };
   }
-  const total = base + (incentive ?? 0);
+  if (incentive === null) {
+    return {
+      baseApy: base,
+      incentiveApy: null,
+      totalApy: null,
+      incentiveDependencyPct: null,
+      joinedMerkl,
+    };
+  }
+  const total = base + incentive;
   const dependency = total > 0 ? ((incentive ?? 0) / total) * 100 : 0;
   return {
     baseApy: base,

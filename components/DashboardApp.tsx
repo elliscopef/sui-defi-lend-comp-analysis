@@ -94,7 +94,9 @@ export function DashboardApp({ view }: { view: View }) {
     if (refresh) {
       setRefreshing(true);
       setDim(true);
-      setRefreshLabel("Refreshing…");
+      setRefreshLabel(
+        `Refreshing… ${payload?.meta.refresh.sources_done ?? 0}/${payload?.meta.refresh.sources_total ?? 6}`,
+      );
     } else {
       setLoading(true);
     }
@@ -123,7 +125,9 @@ export function DashboardApp({ view }: { view: View }) {
       setPayload(json);
       setError(null);
       if (refresh) {
-        setRefreshLabel("✓ Updated just now");
+        setRefreshLabel(
+          `✓ Updated ${json.meta.refresh.sources_done}/${json.meta.refresh.sources_total}`,
+        );
         setToast(`Live data updated · ${formatEt(json.valuationTimestampUtc)}`);
         window.setTimeout(() => setRefreshLabel("↻ Refresh Live Data"), 3000);
       }
@@ -135,7 +139,7 @@ export function DashboardApp({ view }: { view: View }) {
       setRefreshing(false);
       setDim(false);
     }
-  }, []);
+  }, [payload?.meta.refresh.sources_done, payload?.meta.refresh.sources_total]);
 
   useEffect(() => {
     void load(false);
@@ -204,6 +208,7 @@ export function DashboardApp({ view }: { view: View }) {
               type="button"
               disabled={refreshing}
               onClick={() => void load(true)}
+              aria-label="Refresh live data"
               className="h-9 whitespace-nowrap rounded-lg bg-[#0DC3A4] px-3 text-[13px] text-[#0A1714] hover:bg-[#15806C] hover:text-[#FCFCFC] disabled:opacity-60"
             >
               {refreshLabel}
@@ -231,6 +236,8 @@ export function DashboardApp({ view }: { view: View }) {
                 setPrivacy(next);
                 window.localStorage.setItem("navi-intel-privacy", next ? "1" : "0");
               }}
+              aria-label={privacy ? "Turn privacy mode off" : "Turn privacy mode on"}
+              aria-pressed={privacy}
               className="h-9 rounded-lg border border-[var(--hairline)] px-3 text-[13px]"
             >
               {privacy ? "Privacy On" : "Privacy"}
@@ -246,6 +253,9 @@ export function DashboardApp({ view }: { view: View }) {
         ) : null}
         {error && !payload ? <div className="card text-[var(--risk)]">{error}</div> : null}
         {payload ? <HealthBanner payload={payload} /> : null}
+        {payload?.meta.notes?.length ? (
+          <p className="mb-6 text-[12px] text-[var(--ink-muted)]">{payload.meta.notes.join(" · ")}</p>
+        ) : null}
         {payload && view === "pulse" ? <PulseView payload={payload} privacy={privacy} now={now} /> : null}
         {payload && view === "macro" ? (
           <MacroView payload={payload} privacy={privacy} timeframe={timeframe} />
@@ -282,7 +292,9 @@ function HealthBanner({ payload }: { payload: DashboardPayload }) {
       Data health: {payload.overallStatus}
       {scanning ? " · on-chain user index still scanning" : ""}
       {bad.length ? ` · ${bad.map((s) => `${s.name} ${s.status}`).join(", ")}` : ""}
-      {payload.overallStatus === "error" ? " · showing last good data where available" : ""}
+      {payload.meta.served_from_last_good || payload.overallStatus === "error"
+        ? ` · showing last good data from ${formatEt(payload.meta.last_good_utc ?? payload.valuationTimestampUtc)}`
+        : ""}
     </div>
   );
 }
@@ -660,13 +672,17 @@ function FragmentRow({
       {row.id === "navi" && open
         ? row.sub_products?.map((sp) => (
             <tr key={sp.id} className="navi-row">
-              <td className="pl-8 text-[var(--ink-muted)]">{sp.name} · included in NAVI Total</td>
+              <td className="pl-8 text-[var(--ink-muted)]">{sp.name} · shown separately, not in H2H lending TVL</td>
               <td className="num">
                 <MetricValue metric={sp.tvl_usd} privacy={privacy} kind="usd" showPill={false} />
               </td>
               <td colSpan={8} className="text-[12px] text-[var(--ink-muted)]">
                 30d revenue{" "}
                 <MetricValue metric={sp.revenue_30d_usd} privacy={privacy} kind="usd" showPill={false} />
+                {" · "}DefiLlama{" "}
+                <MetricValue metric={sp.source_crosscheck.defillama_tvl_usd} privacy={privacy} kind="usd" showPill={false} />
+                {" · "}variance{" "}
+                <MetricValue metric={sp.source_crosscheck.divergence_pct} privacy={privacy} kind="pct" showPill={false} />
               </td>
             </tr>
           ))
@@ -725,10 +741,10 @@ function MacroView({
                 <XAxis dataKey="label" hide />
                 <YAxis
                   width={56}
-                  tickFormatter={(v) => formatUsd(Number(v))}
+                  tickFormatter={(v) => (privacy ? "••••" : formatUsd(Number(v)))}
                   tick={{ fontSize: 11, fontFamily: "var(--font-geist-mono)" }}
                 />
-                <Tooltip />
+                <Tooltip formatter={(v) => (privacy ? "••••" : formatUsd(Number(v)))} />
                 <Area dataKey="value" stroke="#15806C" fill="rgba(13,195,164,0.18)" />
               </AreaChart>
             </ResponsiveContainer>
@@ -747,17 +763,17 @@ function MacroView({
                 <YAxis
                   yAxisId="left"
                   width={64}
-                  tickFormatter={(v) => formatUsd(Number(v))}
+                  tickFormatter={(v) => (privacy ? "••••" : formatUsd(Number(v)))}
                   tick={{ fontSize: 11, fontFamily: "var(--font-geist-mono)" }}
                 />
                 <YAxis
                   yAxisId="right"
                   orientation="right"
                   width={64}
-                  tickFormatter={(v) => formatUsd(Number(v))}
+                  tickFormatter={(v) => (privacy ? "••••" : formatUsd(Number(v)))}
                   tick={{ fontSize: 11, fontFamily: "var(--font-geist-mono)" }}
                 />
-                <Tooltip />
+                <Tooltip formatter={(v) => (privacy ? "••••" : formatUsd(Number(v)))} />
                 <Legend />
                 <Line yAxisId="left" dataKey="value" stroke="#15806C" dot={false} name="Stablecoin supply" />
                 <Line yAxisId="right" dataKey="bridged" stroke="#0A1714" dot={false} name="Bridged stables" />
@@ -775,7 +791,7 @@ function MacroView({
               <CartesianGrid stroke="rgba(10,23,20,0.08)" />
               <XAxis dataKey="name" />
               <YAxis />
-              <Tooltip />
+              <Tooltip formatter={(v) => (privacy ? "••••" : `${Number(v).toFixed(1)}%`)} />
               <Legend />
               <Bar dataKey="tvl" fill="#0DC3A4" name="TVL share %" />
               <Bar dataKey="borrow" fill="#0A1714" name="Borrow share %" />
@@ -823,6 +839,8 @@ function MacroView({
               <th className="num">7d Δ</th>
               <th className="num">30d Δ</th>
               <th className="num">30d Revenue</th>
+              <th className="num">DefiLlama</th>
+              <th className="num">Variance</th>
             </tr>
           </thead>
           <tbody>
@@ -840,6 +858,12 @@ function MacroView({
                 </td>
                 <td className="num">
                   <MetricValue metric={sp.revenue_30d_usd} privacy={privacy} showPill={false} />
+                </td>
+                <td className="num">
+                  <MetricValue metric={sp.source_crosscheck.defillama_tvl_usd} privacy={privacy} showPill={false} />
+                </td>
+                <td className="num">
+                  <MetricValue metric={sp.source_crosscheck.divergence_pct} privacy={privacy} kind="pct" showPill={false} />
                 </td>
               </tr>
             ))}
@@ -997,7 +1021,7 @@ function SubsidyView({
               <CartesianGrid stroke="rgba(10,23,20,0.08)" />
               <XAxis type="number" />
               <YAxis type="category" dataKey="name" width={110} interval={0} tick={{ fontSize: 11 }} />
-              <Tooltip />
+              <Tooltip formatter={(v) => (privacy ? "••••" : `${Number(v).toFixed(2)}%`)} />
               <Legend />
               <Bar dataKey="base" stackId="a" fill="#0DC3A4" name="Base APR" />
               <Bar dataKey="incentive" stackId="a" fill="#B5A1DF" name="Incentive APR" />
@@ -1043,7 +1067,7 @@ function SubsidyView({
                 </td>
                 <td>{c.target_pool}</td>
                 <td className="num">{formatEt(c.end_utc)}</td>
-                <td className="num">{c.days_remaining == null ? "—" : c.days_remaining.toFixed(1)}</td>
+                <td className="num">{c.days_remaining == null ? "—" : Math.floor(c.days_remaining)}</td>
                 <td className="num" title={c.formula}>
                   {c.post_cliff_apy_pct == null ? "—" : `${c.post_cliff_apy_pct.toFixed(2)}%`}
                   <div className="text-[11px] text-[var(--ink-muted)]">Estimate</div>
@@ -1221,7 +1245,7 @@ function PoolsView({ payload, privacy }: { payload: DashboardPayload; privacy: b
               {(
                 [
                   ["asset_symbol", "Asset / Pool"],
-                  ["supplied_usd", "Supplied"],
+                  ["supplied_usd", "Gross supplied"],
                   ["utilization_pct", "Utilization"],
                   ["total_supply_apy_pct", "Total APY"],
                 ] as const
@@ -1240,7 +1264,8 @@ function PoolsView({ payload, privacy }: { payload: DashboardPayload; privacy: b
                   {label}
                 </th>
               ))}
-              <th className="num">Borrows</th>
+              <th className="num">Borrowed</th>
+              <th className="num">Net available</th>
               <th className="num">Native S/B</th>
               <th className="num">Llama TVL</th>
               <th className="num">TVL var</th>
@@ -1284,6 +1309,9 @@ function PoolTableRow({ row, privacy }: { row: PoolRow; privacy: boolean }) {
       </td>
       <td className="num">
         <MetricValue metric={row.borrows_usd} privacy={privacy} showPill={false} />
+      </td>
+      <td className="num">
+        <MetricValue metric={row.net_available_usd} privacy={privacy} showPill={false} />
       </td>
       <td className="num text-[11px]">
         <MetricValue metric={row.supplied_native} privacy={privacy} kind="token" showPill={false} />
@@ -1404,9 +1432,10 @@ function MethodologyView({ payload }: { payload: DashboardPayload }) {
       <section className="card text-[14px] leading-6">
         <div className="micro mb-3">Scope, utilization, and dedup</div>
         <p>
-          NAVI Protocol scope is Lending + Volo LST + Volo Vault + NAVI Curator. Total TVL is marked Estimated
-          because vault deposits already inside NAVI Lending cannot be identified from keyless APIs, so overlap is
-          disclosed rather than silently double-counted or dropped.
+          Head-to-head TVL is lending-only for every protocol. NAVI Lending uses DefiLlama navi-lending Sui TVL.
+          Volo LST, Volo Vault, and NAVI Curator are shown separately and are not added into the market-share
+          denominator. Vault deposits already inside NAVI Lending cannot be identified from keyless APIs, so overlap
+          is disclosed rather than silently double-counted.
         </p>
         <p className="mt-3">
           Protocol utilization from DefiLlama uses borrowed ÷ (TVL + borrowed) because DefiLlama TVL excludes
@@ -1456,12 +1485,13 @@ function MethodologyView({ payload }: { payload: DashboardPayload }) {
           .
         </p>
         <p className="mt-3">
-          v2 pool liquidity: NAVI native amounts come from Open API / 1e9. Suilend, Current, and Fluid supplied and
-          borrowed amounts are read from Main Market / LendingState / VaultMarket objects, then priced with DefiLlama
-          coin prices. DefiLlama yields TVL is shown beside the on-chain USD figure with variance. DefiLlama pool TVL
-          often tracks available liquidity rather than total supplied, so a large labelled variance is a source
-          definition gap, not a rewritten number. Competitor borrow APY remains Unavailable because poolsBorrow is
-          paywalled.
+          Pool liquidity uses one basis on every row: gross supplied, borrowed, and net available = gross supplied −
+          borrowed. NAVI native amounts come from Open API / 1e9. Suilend, Current, and Fluid amounts are read from
+          Main Market / LendingState / VaultMarket objects, then priced with DefiLlama coin prices. DefiLlama yields
+          TVL is a labelled cross-check only and is never substituted for gross supplied. Head-to-head TVL is
+          lending-only for every protocol; Volo LST, Volo Vault, and Curator are shown separately. Volo Vault uses
+          native Open API vault totals first, with DefiLlama as the cross-check. Competitor borrow APY remains
+          Unavailable because poolsBorrow is paywalled.
         </p>
         <p className="mt-3">
           Strategy view estimates are labelled as estimates. Cost = editable daily budget × horizon days. TVL effect

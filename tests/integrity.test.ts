@@ -83,6 +83,15 @@ describe("Merkl-to-DefiLlama join", () => {
     expect(joined.incentiveDependencyPct).toBeCloseTo((8.5 / 9.0) * 100, 5);
   });
 
+  it("leaves missing reward APY unavailable instead of coercing it to 0", () => {
+    const joined = joinMerklToFluidUsdc(
+      { project: "suilend", symbol: "SUI", apyBase: 1.2, apyReward: null },
+      8.5,
+    );
+    expect(joined.incentiveApy).toBeNull();
+    expect(joined.totalApy).toBeNull();
+  });
+
   it("does not apply Merkl Fluid APR to other pools", () => {
     const joined = joinMerklToFluidUsdc(
       { project: "suilend", symbol: "USDC", apyBase: 2.94, apyReward: 0.24 },

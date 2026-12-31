@@ -42,7 +42,15 @@ export async function fetchJson<T>(
         status: res.status,
       };
     }
-    const data = (await res.json()) as T;
+    const data = (await res.json()) as T & { errors?: Array<{ message?: string }> };
+    if (data && typeof data === "object" && Array.isArray(data.errors) && data.errors.length) {
+      return {
+        ok: false,
+        error: data.errors.map((e) => e.message ?? "GraphQL error").join("; "),
+        latencyMs,
+        status: res.status,
+      };
+    }
     return { ok: true, data, latencyMs, status: res.status };
   } catch (err) {
     const latencyMs = Date.now() - started;

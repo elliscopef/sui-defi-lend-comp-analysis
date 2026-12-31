@@ -1,15 +1,17 @@
-import type { Provenance } from "@/lib/types";
+import type { Provenance, SourceStatus } from "@/lib/types";
 
-const STYLES: Record<Provenance, string> = {
+const STYLES: Record<Provenance | SourceStatus, string> = {
   live: "text-[#15806C] bg-[#E8FBF4]",
   estimated: "text-[#15806C] bg-transparent border border-[#15806C]",
+  partial: "text-[#15806C] bg-transparent border border-[#15806C]",
   stale: "text-[#D97706] bg-[rgba(217,119,6,0.08)]",
   unavailable: "text-[rgba(10,23,20,0.45)] bg-[rgba(10,23,20,0.04)]",
 };
 
-const LABELS: Record<Provenance, string> = {
+const LABELS: Record<Provenance | SourceStatus, string> = {
   live: "Live",
   estimated: "Estimated",
+  partial: "Partial",
   stale: "Stale",
   unavailable: "Unavailable",
 };
@@ -19,7 +21,7 @@ export function ProvenancePill({
   title,
   label,
 }: {
-  provenance: Provenance;
+  provenance: Provenance | SourceStatus;
   title?: string;
   label?: string | null;
 }) {

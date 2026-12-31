@@ -159,9 +159,10 @@ export function buildDashboardPayload(
 ): DashboardPayload {
   const nowIso = isoNow();
   const fetchedAt = nowIso;
-  const warningsMacro: string[] = [
+  const notes: string[] = [
     "DefiLlama Bridges API unavailable (503) — showing Wormhole + Aggregator fallback",
   ];
+  const warningsMacro: string[] = [];
   const warningsProtocols: string[] = [];
   const warningsSubs: string[] = [];
   const warningsPools: string[] = [];
@@ -383,7 +384,7 @@ export function buildDashboardPayload(
             : breakdown?.value ?? null;
       const endIso = new Date(camp.endTimestamp * 1000).toISOString();
       const startIso = new Date(camp.startTimestamp * 1000).toISOString();
-      const daysLeft = (camp.endTimestamp * 1000 - Date.now()) / 86400000;
+      const daysLeft = Math.floor((camp.endTimestamp * 1000 - Date.now()) / 86400000);
       const remainingSui =
         dailySui !== null && daysLeft > 0 ? dailySui * daysLeft : daysLeft <= 0 ? 0 : null;
       const rewardPrice = camp.rewardToken?.price ?? breakdown?.token?.price ?? price;
@@ -535,7 +536,7 @@ export function buildDashboardPayload(
       )
     : [];
   if (!bundle.yields.ok) warningsPools.push(`yields.llama.fi/pools: ${bundle.yields.error}`);
-  warningsPools.push(
+  notes.push(
     "yields.llama.fi/poolsBorrow is paywalled (HTTP 402); competitor borrow APY is Unavailable",
   );
 
@@ -558,11 +559,32 @@ export function buildDashboardPayload(
       const staking = pool.supplyIncentiveApyInfo?.stakingYieldApy
         ? Number(pool.supplyIncentiveApyInfo.stakingYieldApy)
         : 0;
-      const incentive = pool.supplyIncentiveApyInfo?.boostedApr
-        ? Number(pool.supplyIncentiveApyInfo.boostedApr)
-        : 0;
-      const basePlus = base === null ? null : base + (Number.isFinite(staking) ? staking : 0);
-      const total = basePlus === null ? null : basePlus + incentive;
+      const incentiveRaw = pool.supplyIncentiveApyInfo?.boostedApr;
+      const incentive =
+        incentiveRaw === undefined || incentiveRaw === null || incentiveRaw === ""
+          ? null
+          : Number(incentiveRaw);
+      const reportedTotal = pool.supplyIncentiveApyInfo?.apy
+        ? Number(pool.supplyIncentiveApyInfo.apy)
+        : null;
+      const reportedUnderlying = pool.supplyIncentiveApyInfo?.underlyingApy
+        ? Number(pool.supplyIncentiveApyInfo.underlyingApy)
+        : null;
+      const baseLending = base === null ? null : base + (Number.isFinite(staking) ? staking : 0);
+      const underlying =
+        reportedUnderlying && reportedUnderlying > 0
+          ? reportedUnderlying
+          : reportedTotal !== null && baseLending !== null
+            ? Math.max(0, reportedTotal - baseLending - (incentive ?? 0))
+            : reportedUnderlying;
+      const basePlus =
+        baseLending === null ? null : baseLending + (underlying && underlying > 0 ? underlying : 0);
+      const total =
+        reportedTotal !== null
+          ? reportedTotal
+          : basePlus === null || incentive === null
+            ? null
+            : basePlus + incentive;
       const user = naviPoolUsers[String(pool.id)];
       const depositors = user && Number.isFinite(user.depositors) ? user.depositors : null;
       const suppliedNative = scaleNaviAmount(pool.totalSupplyAmount);
@@ -585,6 +607,14 @@ export function buildDashboardPayload(
           method: "borrowedAmount / 1e9 × oracle.price",
           reason: "NAVI borrowed USD unavailable",
         }),
+        net_available_usd: metric(
+          supplied !== null && borrowed !== null ? supplied - borrowed : null,
+          "usd",
+          "estimated",
+          "derived",
+          fetchedAt,
+          { method: "gross supplied USD − borrowed USD", reason: "NAVI net available unavailable" },
+        ),
         supplied_native: metric(suppliedNative, "token", "live", "navi_mcp", fetchedAt, {
           method: "totalSupplyAmount / 1e9",
           reason: "NAVI supplied native unavailable",
@@ -593,6 +623,15 @@ export function buildDashboardPayload(
           method: "borrowedAmount / 1e9",
           reason: "NAVI borrowed native unavailable",
         }),
+        net_available_native: metric(
+          suppliedNative !== null && borrowedNative !== null ? suppliedNative - borrowedNative : null,
+          "token",
+          "estimated",
+          "derived",
+          fetchedAt,
+          { method: "gross supplied native − borrowed native", reason: "NAVI net available native unavailable" },
+        ),
+        liquidity_basis: "gross_supplied",
         llama_tvl_usd: metric(llamaNavi?.tvlUsd ?? null, "usd", "live", "defillama", fetchedAt, {
           reason: "DefiLlama NAVI pool TVL unavailable",
         }),
@@ -612,11 +651,26 @@ export function buildDashboardPayload(
           reason: "Utilization unavailable",
         }),
         base_supply_apy_pct: metric(basePlus, "pct", "live", "navi_mcp", fetchedAt, {
+          method: "vaultApr + stakingYieldApy + underlying/native yield",
           reason: "NAVI base supply APY unavailable",
         }),
-        incentive_supply_apy_pct: metric(incentive, "pct", "live", "navi_mcp", fetchedAt),
-        total_supply_apy_pct: metric(total, "pct", "estimated", "derived", fetchedAt, {
-          method: "vaultApr + stakingYieldApy + boostedApr",
+        underlying_yield_apy_pct: metric(
+          underlying ?? null,
+          "pct",
+          underlying === null ? "unavailable" : "live",
+          "navi_mcp",
+          fetchedAt,
+          {
+            method: "Open API underlyingApy, or apy − vaultApr − staking − boosted when underlyingApy is 0",
+            reason: "NAVI underlying yield unavailable",
+          },
+        ),
+        incentive_supply_apy_pct: metric(incentive, "pct", incentive === null ? "unavailable" : "live", "navi_mcp", fetchedAt, {
+          reason: "NAVI incentive APY unavailable",
+        }),
+        total_supply_apy_pct: metric(total, "pct", "live", "navi_mcp", fetchedAt, {
+          method: "Open API supplyIncentiveApyInfo.apy",
+          reason: "NAVI total supply APY unavailable",
         }),
         base_borrow_apy_pct: metric(
           pool.borrowIncentiveApyInfo?.vaultApr
@@ -678,7 +732,9 @@ export function buildDashboardPayload(
         ? fluidUsdcOpp?.dailyRewards ?? null
         : yp.apyReward && yp.apyReward > 0
           ? null
-          : 0;
+          : yp.apyReward === 0
+            ? 0
+            : null;
     const underlying = yp.underlyingTokens?.[0] ?? null;
     const onchainByCoin =
       underlying && bundle.onchainPools.ok
@@ -697,8 +753,12 @@ export function buildDashboardPayload(
     const suppliedNative = onchain?.supplied_native ?? null;
     const borrowedNative = onchain?.borrowed_native ?? null;
     const llamaTvl = typeof yp.tvlUsd === "number" ? yp.tvlUsd : null;
-    const suppliedUsd = usdValue(suppliedNative, price) ?? llamaTvl;
+    const suppliedUsd = usdValue(suppliedNative, price);
     const borrowedUsd = usdValue(borrowedNative, price);
+    const netUsd =
+      suppliedUsd !== null && borrowedUsd !== null ? suppliedUsd - borrowedUsd : null;
+    const netNative =
+      suppliedNative !== null && borrowedNative !== null ? suppliedNative - borrowedNative : null;
     const util = utilizationPct(suppliedNative, borrowedNative);
     pools.push({
       pool_id: yp.pool,
@@ -707,13 +767,17 @@ export function buildDashboardPayload(
       asset_class: classifyAsset(yp.symbol),
       pool_label: `${PROTOCOL_META[protocolId].name} ${yp.symbol}`,
       pool_meta: yp.poolMeta,
-      supplied_usd: metric(suppliedUsd, "usd", onchain && price !== null ? "live" : "live", onchain && price !== null ? "sui_rpc" : "defillama", fetchedAt, {
-        method: onchain && price !== null ? `${onchain.method}; USD = native × DefiLlama coin price` : "DefiLlama yields TVL fallback",
-        reason: "Pool TVL unavailable",
+      supplied_usd: metric(suppliedUsd, "usd", suppliedUsd === null ? "unavailable" : "live", "sui_rpc", fetchedAt, {
+        method: onchain && price !== null ? `${onchain.method}; USD = gross supplied native × DefiLlama coin price` : undefined,
+        reason: "On-chain gross supplied USD unavailable",
       }),
       borrows_usd: metric(borrowedUsd, "usd", borrowedUsd === null ? "unavailable" : "live", "sui_rpc", fetchedAt, {
         method: onchain?.method,
         reason: "On-chain borrowed amount or coin price unavailable",
+      }),
+      net_available_usd: metric(netUsd, "usd", netUsd === null ? "unavailable" : "estimated", "derived", fetchedAt, {
+        method: "gross supplied USD − borrowed USD",
+        reason: "Net available USD unavailable",
       }),
       supplied_native: metric(suppliedNative, "token", suppliedNative === null ? "unavailable" : "live", "sui_rpc", fetchedAt, {
         method: onchain?.method,
@@ -723,7 +787,12 @@ export function buildDashboardPayload(
         method: onchain?.method,
         reason: "On-chain borrowed native unavailable",
       }),
-      llama_tvl_usd: metric(llamaTvl, "usd", "live", "defillama", fetchedAt, {
+      net_available_native: metric(netNative, "token", netNative === null ? "unavailable" : "estimated", "derived", fetchedAt, {
+        method: "gross supplied native − borrowed native",
+        reason: "Net available native unavailable",
+      }),
+      liquidity_basis: "gross_supplied",
+      llama_tvl_usd: metric(llamaTvl, "usd", llamaTvl === null ? "unavailable" : "live", "defillama", fetchedAt, {
         reason: "DefiLlama yields TVL unavailable",
       }),
       tvl_variance_pct: metric(
@@ -744,16 +813,18 @@ export function buildDashboardPayload(
       base_supply_apy_pct: metric(joined.baseApy, "pct", "live", "defillama", fetchedAt, {
         reason: "Base APY unavailable",
       }),
+      underlying_yield_apy_pct: unavailable("pct", "defillama", "No separate underlying yield reported for this competitor pool", fetchedAt),
       incentive_supply_apy_pct: metric(
         incentive,
         "pct",
-        joined.joinedMerkl ? "estimated" : "live",
+        incentive === null ? "unavailable" : joined.joinedMerkl ? "estimated" : "live",
         joined.joinedMerkl ? "derived" : "defillama",
         fetchedAt,
         {
           method: joined.joinedMerkl
             ? "DefiLlama apyReward replaced with Merkl FLUID_SUI_LENDING APR"
             : undefined,
+          reason: incentive === null ? "Reward APY missing from source" : undefined,
         },
       ),
       total_supply_apy_pct: metric(
@@ -808,6 +879,73 @@ export function buildDashboardPayload(
     });
   }
 
+  if (!bundle.yields.ok && bundle.onchainPools.ok) {
+    for (const onchain of bundle.onchainPools.data.pools) {
+      const price = onchain.coin_type ? bundle.coinPrices.ok ? bundle.coinPrices.data[onchain.coin_type] ?? null : null : null;
+      const suppliedUsd = usdValue(onchain.supplied_native, price);
+      const borrowedUsd = usdValue(onchain.borrowed_native, price);
+      pools.push({
+        pool_id: `${onchain.protocol_id}-${onchain.symbol}`,
+        protocol_id: onchain.protocol_id,
+        asset_symbol: onchain.symbol,
+        asset_class: classifyAsset(onchain.symbol),
+        pool_label: `${PROTOCOL_META[onchain.protocol_id].name} ${onchain.symbol}`,
+        pool_meta: onchain.protocol_id === "current" ? "MainMarket" : null,
+        supplied_usd: metric(suppliedUsd, "usd", suppliedUsd === null ? "unavailable" : "live", "sui_rpc", fetchedAt, {
+          method: onchain.method,
+          reason: "On-chain gross supplied USD unavailable",
+        }),
+        borrows_usd: metric(borrowedUsd, "usd", borrowedUsd === null ? "unavailable" : "live", "sui_rpc", fetchedAt, {
+          method: onchain.method,
+          reason: "On-chain borrowed USD unavailable",
+        }),
+        net_available_usd: metric(
+          suppliedUsd !== null && borrowedUsd !== null ? suppliedUsd - borrowedUsd : null,
+          "usd",
+          "estimated",
+          "derived",
+          fetchedAt,
+          { method: "gross supplied USD − borrowed USD" },
+        ),
+        supplied_native: metric(onchain.supplied_native, "token", onchain.supplied_native === null ? "unavailable" : "live", "sui_rpc", fetchedAt, { method: onchain.method }),
+        borrowed_native: metric(onchain.borrowed_native, "token", onchain.borrowed_native === null ? "unavailable" : "live", "sui_rpc", fetchedAt, { method: onchain.method }),
+        net_available_native: metric(
+          onchain.supplied_native !== null && onchain.borrowed_native !== null
+            ? onchain.supplied_native - onchain.borrowed_native
+            : null,
+          "token",
+          "estimated",
+          "derived",
+          fetchedAt,
+          { method: "gross supplied native − borrowed native" },
+        ),
+        llama_tvl_usd: unavailable("usd", "defillama", "DefiLlama yields unavailable", fetchedAt),
+        tvl_variance_pct: unavailable("pct", "derived", "DefiLlama yields unavailable", fetchedAt),
+        liquidity_basis: "gross_supplied",
+        utilization_pct: metric(utilizationPct(onchain.supplied_native, onchain.borrowed_native), "pct", "estimated", "derived", fetchedAt, {
+          method: "on-chain borrowed native ÷ supplied native",
+        }),
+        base_supply_apy_pct: unavailable("pct", "defillama", "DefiLlama yields unavailable", fetchedAt),
+        underlying_yield_apy_pct: unavailable("pct", "defillama", "DefiLlama yields unavailable", fetchedAt),
+        incentive_supply_apy_pct: unavailable("pct", "defillama", "DefiLlama yields unavailable", fetchedAt),
+        total_supply_apy_pct: unavailable("pct", "defillama", "DefiLlama yields unavailable", fetchedAt),
+        base_borrow_apy_pct: unavailable("pct", "defillama", "poolsBorrow paywalled", fetchedAt),
+        incentive_borrow_apy_pct: unavailable("pct", "defillama", "No keyless competitor borrow incentive APY", fetchedAt),
+        subsidy_usd_per_day: unavailable("usd", "merkl", "Pool-level daily subsidy unavailable", fetchedAt),
+        users: {
+          value: null,
+          kind: null,
+          provenance: "unavailable",
+          source: "sui_rpc",
+          method: null,
+          reason: "User index applied after payload build",
+          label: "Users",
+        },
+        provenance: "live",
+      });
+    }
+  }
+
   // Attach base APR onto Fluid USDC campaign after pool join
   const fluidUsdcPool = pools.find(
     (p) => p.protocol_id === "fluid" && p.asset_symbol.toUpperCase() === "USDC",
@@ -838,15 +976,16 @@ export function buildDashboardPayload(
   }
 
   const subsidyByProtocol: Record<ProtocolId, { usd: number; sui: number; confirmed: boolean }> = {
-    navi: { usd: 0, sui: 0, confirmed: bundle.merklCampaigns.ok },
-    suilend: { usd: 0, sui: 0, confirmed: bundle.merklCampaigns.ok },
-    fluid: { usd: 0, sui: 0, confirmed: bundle.merklCampaigns.ok },
-    current: { usd: 0, sui: 0, confirmed: bundle.merklCampaigns.ok },
+    navi: { usd: 0, sui: 0, confirmed: false },
+    suilend: { usd: 0, sui: 0, confirmed: false },
+    fluid: { usd: 0, sui: 0, confirmed: false },
+    current: { usd: 0, sui: 0, confirmed: false },
   };
   for (const c of campaigns) {
     if (c.protocol_id === "unknown" || c.status !== "active") continue;
     if (c.daily_burn_usd.value !== null) subsidyByProtocol[c.protocol_id].usd += c.daily_burn_usd.value;
     if (c.daily_burn_sui.value !== null) subsidyByProtocol[c.protocol_id].sui += c.daily_burn_sui.value;
+    subsidyByProtocol[c.protocol_id].confirmed = true;
   }
 
   // Current Finance protocol rewards from yields (SUI incentives) — daily burn unknown without Merkl.
@@ -855,7 +994,6 @@ export function buildDashboardPayload(
   function protocolRow(id: ProtocolId): ProtocolRow | null {
     const slug = PROTOCOL_META[id].slug;
     const fetched = bundle.protocols[slug];
-    if (!fetched?.ok && id !== "navi") return null;
     const proto = fetched?.ok ? fetched.data : undefined;
     let tvl: number | null = null;
     let series: Array<{ date: number; totalLiquidityUSD: number }> = [];
@@ -867,7 +1005,7 @@ export function buildDashboardPayload(
       tvl = llamaCurrent(proto, "Sui");
       series = llamaSeries(proto, "Sui");
     }
-    // Head-to-head TVL stays on DefiLlama Sui chain TVL for apples-to-apples comparison.
+    // Head-to-head TVL uses DefiLlama lending-only Sui TVL for every protocol.
     const borrows = llamaCurrent(proto, "Sui-borrowed");
     const util =
       tvl !== null && borrows !== null && tvl + borrows > 0
@@ -1010,8 +1148,8 @@ export function buildDashboardPayload(
           ? (Math.abs(nativeTvl - llamaTvl) / llamaTvl) * 100
           : null;
       if (divergence !== null && divergence > 10) {
-        warningsProtocols.push(
-          `NAVI Open API stats.tvl diverges from DefiLlama navi-lending by ${divergence.toFixed(1)}% — H2H uses DefiLlama Sui TVL; native figure is the cross-check`,
+        notes.push(
+          `NAVI Open API stats.tvl diverges from DefiLlama navi-lending by ${divergence.toFixed(1)}% — H2H uses DefiLlama navi-lending only; native figure is the cross-check`,
         );
       }
 
@@ -1029,7 +1167,11 @@ export function buildDashboardPayload(
         const p = bundle.protocols[sp.slug];
         const llama = p?.ok ? llamaCurrent(p.data, "Sui") : null;
         const s = p?.ok ? llamaSeries(p.data, "Sui") : [];
-        const native = sp.id === "navi_lending" ? nativeTvl : null;
+        const voloVaultNative =
+          sp.id === "volo_vault" && bundle.voloVaults.ok
+            ? bundle.voloVaults.data.data.reduce((sum, row) => sum + (row.totalStakedUsd ?? 0), 0)
+            : null;
+        const native = sp.id === "navi_lending" ? nativeTvl : voloVaultNative;
         const shown = native ?? llama;
         return {
           id: sp.id,
@@ -1062,7 +1204,7 @@ export function buildDashboardPayload(
               reason: "DefiLlama cross-check unavailable",
             }),
             native_tvl_usd: metric(native, "usd", native === null ? "unavailable" : "live", "navi_mcp", fetchedAt, {
-              reason: "Native TVL only available for NAVI Lending via Open API stats",
+              reason: "Native TVL unavailable for this sub-product",
             }),
             divergence_pct: metric(
               native !== null && llama !== null && llama !== 0
@@ -1078,32 +1220,9 @@ export function buildDashboardPayload(
         };
       });
 
-      const subTvls = row.sub_products
-        .map((s) =>
-          s.id === "navi_lending"
-            ? s.source_crosscheck.defillama_tvl_usd.value ?? s.tvl_usd.value
-            : s.tvl_usd.value,
-        )
-        .filter((v): v is number => v !== null);
-      if (subTvls.length === 4) {
-        const total = subTvls.reduce((a, b) => a + b, 0);
-        row.tvl_usd = metric(total, "usd", "estimated", "derived", fetchedAt, {
-          method:
-            "NAVI Total = DefiLlama Lending + Volo LST + Volo Vault + Curator; overlap not deducted (Estimated)",
-        });
-        const subRev = row.sub_products
-          .map((s) => s.revenue_30d_usd.value)
-          .filter((v): v is number => v !== null);
-        if (subRev.length) {
-          row.revenue_30d_usd = metric(
-            subRev.reduce((a, b) => a + b, 0),
-            "usd",
-            "estimated",
-            "derived",
-            fetchedAt,
-            { method: "Sum of NAVI sub-product 30d Sui revenue; overlap caveat applies" },
-          );
-        }
+      // H2H TVL stays lending-only. Sub-products remain visible separately and are not added into the share denominator.
+      if (tvl === null) {
+        row.tvl_usd = unavailable("usd", "defillama", "DefiLlama navi-lending Sui TVL unavailable; native gross TVL is not used as a fallback", fetchedAt);
       }
     }
 
@@ -1322,10 +1441,11 @@ export function buildDashboardPayload(
   const decision = scoreDecisionEngine(decisionInputs);
 
   const sources: SourceHealth[] = [
-    health("navi_mcp", "NAVI Open API", [bundle.naviPools, bundle.naviStats], 900, [
+    health("navi_mcp", "NAVI Open API", [bundle.naviPools, bundle.naviStats, bundle.voloVaults], 900, [
       ENDPOINTS.naviPools,
       ENDPOINTS.naviStats,
-    ], ["pools", "stats", "borrow APY", "active users"]),
+      ENDPOINTS.voloVaults,
+    ], ["pools", "stats", "borrow APY", "active users", "Volo vault TVL"]),
     health("defillama", "DefiLlama", [bundle.chains, bundle.yields, bundle.fees, bundle.revenue], 3600, [
       ENDPOINTS.chains,
       ENDPOINTS.yields,
@@ -1351,7 +1471,8 @@ export function buildDashboardPayload(
 
   const sectionsOk = [macro, protocolRows.length ? protocolRows : null, campaigns, pools.length ? pools : null, users];
   const failed = sectionsOk.filter((s) => s === null).length;
-  const overallStatus = failed === 0 ? (warningsMacro.length || warningsPools.length ? "partial" : "ok") : failed >= 3 ? "error" : "partial";
+  const failureWarnings = [...warningsMacro, ...warningsPools, ...warningsProtocols, ...warningsSubs, ...warningsUsers];
+  const overallStatus = failed === 0 ? (failureWarnings.length ? "partial" : "ok") : failed >= 3 ? "error" : "partial";
 
   return applyUserIndex({
     valuationTimestampUtc: nowIso,
@@ -1364,11 +1485,12 @@ export function buildDashboardPayload(
       refresh: {
         status: overallStatus === "ok" ? "updated" : overallStatus === "error" ? "failed" : "partial_failure",
         trigger,
-        sources_done: sources.filter((s) => s.status === "live" || s.status === "estimated").length,
+        sources_done: sources.filter((s) => s.status === "live" || s.status === "partial").length,
         sources_total: sources.length,
         latency_ms: Date.now() - bundle.startedAt,
       },
       sources,
+      notes,
     },
     sections: {
       macro: section(macro, fetchedAt, macroLatency, "defillama+wormhole", warningsMacro),
@@ -1617,7 +1739,7 @@ function health(
   fields: string[],
 ): SourceHealth {
   const okCount = results.filter((r) => r.ok).length;
-  const status: Provenance = okCount === results.length ? "live" : okCount === 0 ? "unavailable" : "estimated";
+  const status: SourceHealth["status"] = okCount === results.length ? "live" : okCount === 0 ? "unavailable" : "partial";
   const err = results.filter((r) => !r.ok).map((r) => ("error" in r ? r.error : "failed")).join("; ");
   return {
     key,
@@ -1634,6 +1756,18 @@ function health(
   };
 }
 
+function markStale<T>(value: T): T {
+  if (!value || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map((item) => markStale(item)) as T;
+  const record = value as Record<string, unknown>;
+  if ("provenance" in record && record.provenance === "live") {
+    return { ...record, provenance: "stale" } as T;
+  }
+  const next: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(record)) next[k] = markStale(v);
+  return next as T;
+}
+
 export function applyLastGood(
   fresh: DashboardPayload,
   previous: DashboardPayload | null,
@@ -1646,10 +1780,11 @@ export function applyLastGood(
     if ((cur.status === "error" || cur.data === null) && prev.data !== null) {
       fresh.sections[key] = {
         ...prev,
+        data: markStale(prev.data),
         status: "degraded",
         warnings: [
           ...(cur.warnings ?? []),
-          `Fell back to last-known-good from ${prev.fetchedAt}`,
+          `Stale: fell back to last-known-good from ${prev.fetchedAt}`,
         ],
         error: cur.error,
       } as never;

@@ -1,4 +1,5 @@
 export type Provenance = "live" | "estimated" | "stale" | "unavailable";
+export type SourceStatus = "live" | "stale" | "partial" | "unavailable";
 export type SourceKey =
   | "navi_mcp"
   | "defillama"
@@ -35,7 +36,7 @@ export interface SectionResult<T> {
 export interface SourceHealth {
   key: SourceKey | string;
   name: string;
-  status: Provenance;
+  status: SourceStatus;
   last_success_utc: string | null;
   cache_age_s: number;
   latency_ms: number;
@@ -178,12 +179,16 @@ export interface PoolRow {
   pool_meta: string | null;
   supplied_usd: Metric;
   borrows_usd: Metric;
+  net_available_usd: Metric;
   supplied_native: Metric;
   borrowed_native: Metric;
+  net_available_native: Metric;
   llama_tvl_usd: Metric;
   tvl_variance_pct: Metric;
+  liquidity_basis: "gross_supplied";
   utilization_pct: Metric;
   base_supply_apy_pct: Metric;
+  underlying_yield_apy_pct: Metric;
   incentive_supply_apy_pct: Metric;
   total_supply_apy_pct: Metric;
   base_borrow_apy_pct: Metric;
@@ -261,6 +266,9 @@ export interface DashboardPayload {
       cooldown_remaining_ms?: number;
     };
     sources: SourceHealth[];
+    notes?: string[];
+    served_from_last_good?: boolean;
+    last_good_utc?: string | null;
   };
   sections: {
     macro: SectionResult<SuiMacroData>;

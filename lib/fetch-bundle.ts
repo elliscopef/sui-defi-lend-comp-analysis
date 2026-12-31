@@ -10,6 +10,16 @@ import {
   fetchCoinPricesUsd,
   fetchOnchainPoolLiquidity,
 } from "./adapters/onchain-pools";
+import {
+  chainsSchema,
+  llamaProtocolSchema,
+  merklListSchema,
+  naviPoolsSchema,
+  naviStatsSchema,
+  validateOrFail,
+  voloVaultsSchema,
+  yieldsSchema,
+} from "./schema";
 
 export interface LlamaProtocol {
   name?: string;
@@ -90,6 +100,7 @@ export interface NaviPool {
     vaultApr?: string;
     boostedApr?: string;
     stakingYieldApy?: string;
+    underlyingApy?: string;
     apy?: string;
   };
   borrowIncentiveApyInfo?: {
@@ -190,6 +201,20 @@ export interface FetchBundle {
     errors: string[];
   }>;
   coinPrices: FetchResult<Record<string, number>>;
+  voloVaults: FetchResult<{ data: Array<{ totalStakedUsd?: number | null }> }>;
+}
+
+function validateResult<T>(
+  result: FetchResult<T>,
+  schema: Parameters<typeof validateOrFail>[0],
+  label: string,
+): FetchResult<T> {
+  if (!result.ok) return result;
+  const checked = validateOrFail(schema, result.data, label);
+  if (!checked.ok) {
+    return { ok: false, error: checked.error, latencyMs: result.latencyMs, status: result.status };
+  }
+  return result;
 }
 
 async function wrap<T>(p: Promise<FetchResult<T>>): Promise<FetchResult<T>> {
@@ -233,6 +258,7 @@ export async function fetchAllSources(): Promise<FetchBundle> {
     graphqlUsers,
     graphqlPools,
     onchainPools,
+    voloVaults,
     ...protocolResults
   ] = await Promise.all([
     wrap(fetchJson<FetchBundle["chains"] extends FetchResult<infer T> ? T : never>(ENDPOINTS.chains, TIMEOUTS.chains)),
@@ -306,18 +332,19 @@ export async function fetchAllSources(): Promise<FetchBundle> {
         };
       })(),
     ),
+    wrap(fetchJson<{ data: Array<{ totalStakedUsd?: number | null }> }>(ENDPOINTS.voloVaults, TIMEOUTS.navi)),
     ...protocolEntries,
   ]);
 
   const protocols: Record<string, FetchResult<LlamaProtocol>> = {};
   for (const entry of protocolResults) {
     const [slug, result] = entry as readonly [string, FetchResult<LlamaProtocol>];
-    protocols[slug] = result;
+    protocols[slug] = validateResult(result, llamaProtocolSchema, slug);
   }
 
   return {
     startedAt,
-    chains,
+    chains: validateResult(chains, chainsSchema, "chains"),
     historicalChainTvl,
     stablecoins,
     dexs,
@@ -330,22 +357,25 @@ export async function fetchAllSources(): Promise<FetchBundle> {
     protocols,
     fees,
     revenue,
-    yields,
-    merklOpportunities,
-    merklCampaigns,
-    naviPools,
-    naviStats,
+    yields: validateResult(yields, yieldsSchema, "yields"),
+    merklOpportunities: validateResult(merklOpportunities, merklListSchema, "merkl opportunities"),
+    merklCampaigns: validateResult(merklCampaigns, merklListSchema, "merkl campaigns"),
+    naviPools: validateResult(naviPools, naviPoolsSchema, "navi pools"),
+    naviStats: validateResult(naviStats, naviStatsSchema, "navi stats"),
     graphqlUsers,
     graphqlPools,
     onchainPools,
+    voloVaults: validateResult(voloVaults, voloVaultsSchema, "volo vaults"),
     coinPrices: await wrap(
       (async () => {
         const types = onchainPools.ok
           ? onchainPools.data.pools.map((p) => p.coin_type).filter((v): v is string => Boolean(v))
           : [];
-        if (naviPools.ok) {
-          for (const pool of naviPools.data.data) {
-            if (pool.token?.coinType) types.push(pool.token.coinType);
+        const naviChecked = validateResult(naviPools, naviPoolsSchema, "navi pools");
+        if (naviChecked.ok) {
+          for (const pool of naviChecked.data.data) {
+            const coinType = (pool as { token?: { coinType?: string } }).token?.coinType;
+            if (coinType) types.push(coinType);
           }
         }
         const prices = await fetchCoinPricesUsd(types);

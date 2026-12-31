@@ -18,12 +18,43 @@ export function cacheAgeMs(): number {
   return cache ? Date.now() - cache.storedAt : Number.POSITIVE_INFINITY;
 }
 
+function markLastGood(payload: DashboardPayload, previous: DashboardPayload | null): DashboardPayload {
+  const used = Object.values(payload.sections).some((section) =>
+    (section.warnings ?? []).some((w) => w.startsWith("Stale:")),
+  );
+  payload.meta.served_from_last_good = used;
+  payload.meta.last_good_utc = used ? previous?.valuationTimestampUtc ?? payload.valuationTimestampUtc : payload.valuationTimestampUtc;
+  if (used) {
+    payload.meta.sources = payload.meta.sources.map((s) =>
+      s.status === "unavailable" ? { ...s, status: "stale", last_success_utc: previous?.valuationTimestampUtc ?? s.last_success_utc } : s,
+    );
+  }
+  return payload;
+}
+
 async function pull(trigger: "manual" | "auto" | "initial"): Promise<DashboardPayload> {
-  const bundle = await fetchAllSources();
-  const fresh = buildDashboardPayload(bundle, trigger);
-  const merged = applyUserIndex(applyLastGood(fresh, cache?.payload ?? null));
-  cache = { payload: merged, storedAt: Date.now() };
-  return merged;
+  try {
+    const bundle = await fetchAllSources();
+    const fresh = buildDashboardPayload(bundle, trigger);
+    const merged = markLastGood(applyUserIndex(applyLastGood(fresh, cache?.payload ?? null)), cache?.payload ?? null);
+    cache = { payload: merged, storedAt: Date.now() };
+    return merged;
+  } catch (err) {
+    if (cache?.payload) {
+      const stale = applyUserIndex({
+        ...cache.payload,
+        overallStatus: "partial",
+        meta: {
+          ...cache.payload.meta,
+          served_from_last_good: true,
+          last_good_utc: cache.payload.valuationTimestampUtc,
+          refresh: { ...cache.payload.meta.refresh, status: "partial_failure", trigger },
+        },
+      });
+      return stale;
+    }
+    throw err;
+  }
 }
 
 export async function getDashboard(opts: {
