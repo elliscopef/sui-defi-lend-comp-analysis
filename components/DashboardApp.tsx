@@ -621,8 +621,17 @@ function FragmentRow({
         <td className="num">
           <MetricValue metric={row.tvl_7d_pct} privacy={privacy} kind="pct" showPill={false} />
         </td>
-        <td className="num" title={row.users.label}>
+        <td className="num" title={row.users.method ?? row.users.reason ?? row.users.label}>
           {row.users.value === null ? "—" : row.users.value.toLocaleString("en-US")}
+          {row.users.badge ? (
+            <div>
+              <ProvenancePill
+                provenance={row.users.provenance}
+                title={row.users.method ?? row.users.reason ?? undefined}
+                label={row.users.badge}
+              />
+            </div>
+          ) : null}
         </td>
       </tr>
       {row.id === "navi" && open
@@ -1117,8 +1126,13 @@ function PoolsView({ payload, privacy }: { payload: DashboardPayload; privacy: b
                   <MetricValue metric={best.total_supply_apy_pct} privacy={false} kind="pctPlain" />
                 </div>
                 <div className="mt-1 text-[12px]">
-                  Users {best.users.value === null ? "—" : best.users.value.toLocaleString("en-US")}{" "}
-                  <ProvenancePill provenance={best.users.provenance} title={best.users.reason ?? best.users.method ?? undefined} />
+                  Users {best.users.value === null ? "—" : best.users.value.toLocaleString("en-US")}
+                  {best.users.borrowers != null ? ` · Borrowers ${best.users.borrowers.toLocaleString("en-US")}` : ""}{" "}
+                  <ProvenancePill
+                    provenance={best.users.provenance}
+                    title={best.users.method ?? best.users.reason ?? undefined}
+                    label={best.users.badge}
+                  />
                 </div>
               </div>
             );
@@ -1201,11 +1215,20 @@ function PoolTableRow({ row, privacy }: { row: PoolRow; privacy: boolean }) {
         <MetricValue metric={row.incentive_supply_apy_pct} privacy={false} kind="pctPlain" showPill={false} />
       </td>
       <td>
-        <span className="num">{row.users.value === null ? "—" : row.users.value.toLocaleString("en-US")}</span>
+        <span className="num">
+          {row.users.value === null ? "—" : row.users.value.toLocaleString("en-US")}
+          {row.users.borrowers != null ? ` / ${row.users.borrowers.toLocaleString("en-US")}` : ""}
+        </span>
         <div>
-          <ProvenancePill provenance={row.users.provenance} title={row.users.reason ?? row.users.method ?? undefined} />
+          <ProvenancePill
+            provenance={row.users.provenance}
+            title={[row.users.method, row.users.reason, row.users.borrower_reason].filter(Boolean).join(" · ") || undefined}
+            label={row.users.badge}
+          />
         </div>
-        <div className="text-[11px] text-[var(--ink-muted)]">{row.users.label}</div>
+        <div className="text-[11px] text-[var(--ink-muted)]">
+          {row.users.borrowers != null ? "Suppliers / borrowers" : row.users.label}
+        </div>
       </td>
       <td>
         <ProvenancePill provenance={row.provenance} />
@@ -1308,9 +1331,41 @@ function MethodologyView({ payload }: { payload: DashboardPayload }) {
           chainId=5. Borrow APY for competitors is Unavailable because yields.llama.fi/poolsBorrow returns HTTP 402.
         </p>
         <p className="mt-3">
-          User counts: NAVI active users from Open API; NAVI per-pool figures are cumulative on-chain accounts;
-          Suilend shows Main Market obligations (not unique wallets); Fluid and Current are Unavailable. Missing
-          values render as — with an Unavailable badge.
+          User counts: NAVI active users from Open API; NAVI per-pool figures are cumulative on-chain accounts.
+          Suilend and Current unique wallets are enumerated from Sui Mainnet GraphQL by paging every Main Market
+          obligation and owner cap, then joining obligation id → wallet. Per-pool suppliers and borrowers are unique
+          addresses with a non-zero leg on that reserve; empty obligations are excluded. Protocol totals are unique
+          wallets with at least one non-empty obligation. If two displayed pools share a symbol, they receive the
+          combined unique-wallet count for that symbol. Fluid vault borrowers are unique PositionOwnerCap owners
+          whose Position is not supply-only on a vault that borrows the pool asset. Fluid fToken suppliers stay
+          Unavailable because most fUSDC sits in address balances, which GraphQL cannot list by holder. Scans run in
+          the background about every 3 hours and cache the last good aggregate; page loads and Refresh never wait on a
+          full rescan. Wallet addresses are used only in memory during the scan and are not stored in the client
+          payload. Missing values render as — with an Unavailable badge.
+        </p>
+        <p className="mt-3">
+          Suilend objects: package {`0xf95b06141ed4a174f239417323bde3f209b972f5930d8521ea38a52aff3a6ddf`}, Main Market
+          {` 0x84030d26d85eaa7035084a057f2f11f701b7e2e4eda87551becbc7c97505ece1`}, types Obligation and
+          ObligationOwnerCap parameterized by MAIN_POOL. Current objects: package
+          {` 0xfe1d8929d13b00aaecd7642dec1c6d41cab82882a1b139efa46bf61dfd6380bf`}, MainMarket
+          {` 0x41f3d76aee8b20e53f7d0d395fdc09e241e683c7bc5d0f69674b545ee42549df`}, Obligation&lt;MainMarket&gt; and
+          ObligationOwnerCap. Fluid objects: lending package
+          {` 0xc63078660d7e3ed001e565b8bd7e2e6eb7313ef809051165cda901621e1db842`} LendingState / FToken, vaults package
+          {` 0x937156ee38d5c0a9e061dedd549867aeee88c478fad7f3213b66ca4f95906743`} VaultMarket, Position, and
+          PositionOwnerCap.
+        </p>
+        <p className="mt-3">
+          Last on-chain index: {payload.sections.users.data?.onchain_index?.status ?? "idle"}
+          {payload.sections.users.data?.onchain_index?.fetched_at
+            ? ` · fetched ${formatEt(payload.sections.users.data.onchain_index.fetched_at)}`
+            : ""}
+          {payload.sections.users.data?.onchain_index?.scan_ms != null
+            ? ` · scan ${Math.round(payload.sections.users.data.onchain_index.scan_ms / 1000)}s`
+            : ""}
+          {payload.sections.users.data?.onchain_index?.error
+            ? ` · ${payload.sections.users.data.onchain_index.error}`
+            : ""}
+          .
         </p>
         <p className="mt-3">Change log: decision_engine.config_version {engine.config_version}.</p>
       </section>
