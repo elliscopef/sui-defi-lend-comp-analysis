@@ -27,7 +27,10 @@ export async function sql<T = Record<string, unknown>>(
 }
 
 async function startLocal(): Promise<PGlite> {
-  const db = new PGlite(process.env.NODE_ENV === "production" ? undefined : ".pglite");
+  if (process.env.NODE_ENV === "production" && process.env.VITEST !== "true") {
+    throw new Error("DATABASE_URL is not set: production last-good storage requires the app Postgres database");
+  }
+  const db = new PGlite(process.env.VITEST === "true" ? undefined : ".pglite");
   try {
     await db.exec("create table if not exists schema_migrations (name text primary key)");
     const done = new Set(
@@ -46,6 +49,14 @@ async function startLocal(): Promise<PGlite> {
     await db.close().catch(() => undefined);
     throw error;
   }
+}
+
+export function storeDurability(): { durable: boolean; kind: "postgres" | "pglite-file" | "unavailable" } {
+  if ((process.env.DATABASE_URL?.trim() ?? "") !== "") return { durable: true, kind: "postgres" };
+  if (process.env.NODE_ENV === "production" && process.env.VITEST !== "true") {
+    return { durable: false, kind: "unavailable" };
+  }
+  return { durable: true, kind: "pglite-file" };
 }
 
 export async function resetLocalDbForTests(): Promise<void> {

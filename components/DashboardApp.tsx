@@ -92,10 +92,20 @@ export function DashboardApp({ view }: { view: View }) {
   }, []);
 
   const load = useCallback(async (refresh: boolean) => {
+    let progressTimer: number | undefined;
     if (refresh) {
       setRefreshing(true);
       setDim(true);
-      setRefreshLabel(`Refreshing… 0/${payload?.meta.refresh.sources_total ?? 6}`);
+      setRefreshLabel("Refreshing… 0/0");
+      progressTimer = window.setInterval(() => {
+        void fetch("/api/dashboard/progress", { cache: "no-store" })
+          .then((res) => (res.ok ? res.json() : null))
+          .then((progress) => {
+            if (!progress) return;
+            setRefreshLabel(`Refreshing… ${progress.sources_done}/${progress.sources_total}`);
+          })
+          .catch(() => undefined);
+      }, 250);
     } else {
       setLoading(true);
     }
@@ -134,11 +144,12 @@ export function DashboardApp({ view }: { view: View }) {
       setError(err instanceof Error ? err.message : "Refresh failed");
       setRefreshLabel("✕ Refresh failed · Retry");
     } finally {
+      if (progressTimer !== undefined) window.clearInterval(progressTimer);
       setLoading(false);
       setRefreshing(false);
       setDim(false);
     }
-  }, [payload?.meta.refresh.sources_total]);
+  }, []);
 
   useEffect(() => {
     void fetch("/api/version", { cache: "no-store" })
@@ -303,6 +314,9 @@ function HealthBanner({ payload }: { payload: DashboardPayload }) {
     return (
       <div className="mb-6 rounded-lg border border-[var(--hairline-active)] bg-[var(--mint-wash)] px-4 py-3 text-[13px]">
         Data health: all sources live · updated {formatEt(payload.valuationTimestampUtc)}
+        {payload.meta.last_good_store
+          ? ` · last-good store ${payload.meta.last_good_store.durable ? "durable" : "not durable"} (${payload.meta.last_good_store.kind})${payload.meta.last_good_store.saved_at_utc ? ` · saved ${formatEt(payload.meta.last_good_store.saved_at_utc)}` : ""}`
+          : ""}
       </div>
     );
   }
@@ -314,6 +328,9 @@ function HealthBanner({ payload }: { payload: DashboardPayload }) {
       {payload.meta.served_from_last_good || payload.overallStatus === "error"
         ? ` · showing last good data from ${formatEt(payload.meta.last_good_utc ?? payload.valuationTimestampUtc)}`
         : ""}
+      {payload.meta.last_good_store
+        ? ` · last-good store ${payload.meta.last_good_store.durable ? "durable" : "not durable"} (${payload.meta.last_good_store.kind})${payload.meta.last_good_store.saved_at_utc ? ` · saved ${formatEt(payload.meta.last_good_store.saved_at_utc)}` : ""}`
+        : ""}
     </div>
   );
 }
@@ -322,7 +339,7 @@ function SourceHealth({ payload }: { payload: DashboardPayload }) {
   return (
     <div className="shell pb-3">
       <div className="card table-wrap">
-        <table>
+        <table aria-label="Data source health">
           <thead>
             <tr>
               <th>Source</th>
@@ -603,7 +620,7 @@ function Scorecard({ protocols, privacy }: { protocols: ProtocolRow[]; privacy: 
         <div className="micro">Four-protocol head-to-head</div>
         <span className="text-[12px] text-[var(--ink-muted)]">Sorted by TVL</span>
       </div>
-      <table>
+      <table aria-label="Four-protocol head-to-head">
         <thead>
           <tr>
             <th>Protocol</th>
@@ -753,7 +770,7 @@ function MacroView({
           <div className="mt-2">
             <MetricValue metric={macro?.chain_tvl_usd} privacy={privacy} />
           </div>
-          <div className="mt-4 h-56">
+          <div className="mt-4 h-56" role="img" aria-label="Sui chain TVL chart">
             <ResponsiveContainer>
               <AreaChart data={tvlSeries.map((p) => ({ ...p, label: formatEtDate(new Date(p.date * 1000).toISOString()) }))}>
                 <CartesianGrid stroke="rgba(10,23,20,0.08)" />
@@ -774,7 +791,7 @@ function MacroView({
           <p className="mt-2 text-[12px] text-[var(--ink-muted)]">
             DefiLlama Bridges API unavailable (503) — showing Wormhole + Aggregator fallback
           </p>
-          <div className="mt-4 h-56">
+          <div className="mt-4 h-56" role="img" aria-label="Stablecoin supply versus bridged stock chart">
             <ResponsiveContainer>
               <LineChart data={stableSeries.map((p) => ({ ...p, bridged: macro?.series.bridged_stablecoin.find((b) => b.date === p.date)?.value }))}>
                 <CartesianGrid stroke="rgba(10,23,20,0.08)" />
@@ -804,7 +821,7 @@ function MacroView({
 
       <section className="card">
         <div className="micro">TVL / borrow / revenue share · 4-protocol denominator</div>
-        <div className="mt-4 h-64">
+        <div className="mt-4 h-64" role="img" aria-label="TVL borrow and revenue share chart">
           <ResponsiveContainer>
             <BarChart data={shareChart}>
               <CartesianGrid stroke="rgba(10,23,20,0.08)" />
@@ -850,7 +867,7 @@ function MacroView({
 
       <section className="card table-wrap">
         <div className="micro mb-3">NAVI sub-product mix</div>
-        <table>
+        <table aria-label="NAVI sub-product mix">
           <thead>
             <tr>
               <th>Product</th>
@@ -1034,7 +1051,7 @@ function SubsidyView({
 
       <section className="card">
         <div className="micro">Base APR vs Incentive APR</div>
-        <div className="mt-4" style={{ height: Math.max(320, split.length * 28) }}>
+        <div className="mt-4" style={{ height: Math.max(320, split.length * 28) }} role="img" aria-label="Base APR versus incentive APR chart">
           <ResponsiveContainer>
             <BarChart data={split} layout="vertical" margin={{ left: 16, right: 16 }}>
               <CartesianGrid stroke="rgba(10,23,20,0.08)" />
@@ -1067,7 +1084,7 @@ function SubsidyView({
 
       <section className="card table-wrap">
         <div className="micro mb-3">Cliff timeline and estimated post-cliff APY</div>
-        <table>
+        <table aria-label="Cliff timeline and estimated post-cliff APY">
           <thead>
             <tr>
               <th>Campaign</th>
@@ -1102,7 +1119,7 @@ function SubsidyView({
 
       <section className="card table-wrap">
         <div className="micro mb-3">Subsidy-to-revenue efficiency · protocol-level ratio uses 30d revenue ÷ 30</div>
-        <table>
+        <table aria-label="Subsidy-to-revenue efficiency">
           <thead>
             <tr>
               <th>Protocol</th>
@@ -1262,7 +1279,7 @@ function PoolsView({ payload, privacy }: { payload: DashboardPayload; privacy: b
       ) : null}
 
       <section className="card table-wrap">
-        <table>
+        <table aria-label="Pool liquidity">
           <thead>
             <tr>
               {(
@@ -1383,7 +1400,7 @@ function MethodologyView({ payload }: { payload: DashboardPayload }) {
     <div className="flex flex-col gap-8">
       <section className="card table-wrap">
         <div className="micro mb-3">Live data adapter status</div>
-        <table>
+        <table aria-label="Live data adapter status">
           <thead>
             <tr>
               <th>Source</th>
@@ -1421,7 +1438,7 @@ function MethodologyView({ payload }: { payload: DashboardPayload }) {
 
       <section className="card table-wrap">
         <div className="micro mb-3">Decision engine · config {engine.config_version}</div>
-        <table>
+        <table aria-label="Decision engine configuration">
           <thead>
             <tr>
               <th>Rule</th>

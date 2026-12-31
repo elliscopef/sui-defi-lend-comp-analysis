@@ -48,6 +48,10 @@ export async function persistSuccessfulSources(
 ): Promise<void> {
   for (const [key, result] of entries) {
     if (!result.ok) continue;
+    if (key === "coinPrices") {
+      const prices = result.data as Record<string, number> | null;
+      if (!prices || typeof prices !== "object" || Object.keys(prices).length === 0) continue;
+    }
     await saveSourceLastGood(key, result.data, fetchedAt);
   }
 }

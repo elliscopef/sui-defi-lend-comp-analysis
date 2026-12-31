@@ -10,6 +10,7 @@ import {
   fetchCoinPricesUsd,
   fetchOnchainPoolLiquidity,
 } from "./adapters/onchain-pools";
+import { beginRefreshProgress, finishRefreshProgress, tickRefreshProgress } from "./refresh-progress";
 import {
   chainsSchema,
   historicalChainTvlSchema,
@@ -229,11 +230,14 @@ async function wrap<T>(p: Promise<FetchResult<T>>): Promise<FetchResult<T>> {
       latencyMs: 0,
       status: null,
     };
+  } finally {
+    tickRefreshProgress();
   }
 }
 
 export async function fetchAllSources(): Promise<FetchBundle> {
   const startedAt = Date.now();
+  beginRefreshProgress(PROTOCOL_FETCH_SLUGS.length + 22);
   const protocolEntries = PROTOCOL_FETCH_SLUGS.map(
     async (slug) =>
       [slug, await wrap(fetchJson<LlamaProtocol>(ENDPOINTS.protocol(slug), TIMEOUTS.protocol))] as const,
@@ -352,7 +356,7 @@ export async function fetchAllSources(): Promise<FetchBundle> {
     protocols[slug] = validateResult(result, llamaProtocolSchema, slug);
   }
 
-  return {
+  const bundle: FetchBundle = {
     startedAt,
     chains: validateResult(chains, chainsSchema, "chains"),
     historicalChainTvl: validateResult(historicalChainTvl, historicalChainTvlSchema, "historicalChainTvl"),
@@ -388,7 +392,33 @@ export async function fetchAllSources(): Promise<FetchBundle> {
             if (coinType) types.push(coinType);
           }
         }
-        const prices = await fetchCoinPricesUsd(types);
+        const requested = [...new Set(types.filter(Boolean))];
+        if (!requested.length) {
+          return {
+            ok: false as const,
+            error: "Coin price lookup skipped because no coin types were available",
+            latencyMs: 0,
+            status: 200,
+          };
+        }
+        const prices = await fetchCoinPricesUsd(requested);
+        const priced = requested.filter((coin) => typeof prices[coin] === "number");
+        if (!priced.length) {
+          return {
+            ok: false as const,
+            error: "Coin price lookup returned no prices",
+            latencyMs: 0,
+            status: 200,
+          };
+        }
+        if (priced.length < requested.length) {
+          return {
+            ok: true as const,
+            data: prices,
+            latencyMs: 0,
+            status: 200,
+          };
+        }
         return {
           ok: true as const,
           data: prices,
@@ -398,4 +428,6 @@ export async function fetchAllSources(): Promise<FetchBundle> {
       })(),
     ),
   };
+  finishRefreshProgress();
+  return bundle;
 }

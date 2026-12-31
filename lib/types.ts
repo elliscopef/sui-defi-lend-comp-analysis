@@ -269,6 +269,12 @@ export interface DashboardPayload {
     notes?: string[];
     served_from_last_good?: boolean;
     last_good_utc?: string | null;
+    last_good_store?: {
+      durable: boolean;
+      kind: "postgres" | "pglite-file" | "unavailable";
+      status: "live" | "degraded";
+      saved_at_utc: string | null;
+    };
   };
   sections: {
     macro: SectionResult<SuiMacroData>;

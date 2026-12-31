@@ -1211,7 +1211,15 @@ export function buildDashboardPayload(
         fetchedAt,
       );
     }
-    if (row.borrows_usd.value !== null && borrowSum > 0) {
+    const missingBorrow = protocolRows.some((r) => r.borrows_usd.value === null);
+    if (missingBorrow) {
+      row.borrow_share_pct = unavailable(
+        "pct",
+        "derived",
+        "Borrow share unavailable because one or more protocol borrows are missing",
+        fetchedAt,
+      );
+    } else if (row.borrows_usd.value !== null && borrowSum > 0) {
       row.borrow_share_pct = metric(
         (row.borrows_usd.value / borrowSum) * 100,
         "pct",
@@ -1785,6 +1793,49 @@ export function applyLastGood(
         };
       }
       continue;
+    }
+    if (key === "pools" && Array.isArray(cur.data) && Array.isArray(prev.data)) {
+      let restoredUsd = false;
+      const mergedPools = (cur.data as PoolRow[]).map((row) => {
+        if (row.protocol_id === "navi") return row;
+        const prevRow = (prev.data as PoolRow[]).find(
+          (p) => p.pool_id === row.pool_id || (p.protocol_id === row.protocol_id && p.asset_symbol === row.asset_symbol),
+        );
+        if (!prevRow) return row;
+        const next = { ...row };
+        if (row.supplied_usd.value === null && prevRow.supplied_usd.value !== null) {
+          next.supplied_usd = { ...prevRow.supplied_usd, provenance: "stale" };
+          restoredUsd = true;
+        }
+        if (row.borrows_usd.value === null && prevRow.borrows_usd.value !== null) {
+          next.borrows_usd = { ...prevRow.borrows_usd, provenance: "stale" };
+          restoredUsd = true;
+        }
+        if (
+          next.supplied_usd.value !== null &&
+          next.borrows_usd.value !== null &&
+          row.net_available_usd.value === null
+        ) {
+          next.net_available_usd = {
+            ...row.net_available_usd,
+            value: next.supplied_usd.value - next.borrows_usd.value,
+            provenance: "stale",
+          };
+        }
+        return next;
+      });
+      if (restoredUsd) {
+        fresh.sections.pools = {
+          ...cur,
+          data: mergedPools,
+          status: "degraded",
+          warnings: [
+            ...(cur.warnings ?? []),
+            `Stale: restored pool USD from last-known-good from ${prev.fetchedAt}`,
+          ],
+        };
+        continue;
+      }
     }
     const poolGap =
       key === "pools" &&

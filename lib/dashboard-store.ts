@@ -1,10 +1,14 @@
 import { applyLastGood, applyUserIndex, buildDashboardPayload, markStale } from "./build-payload";
 import { fetchAllSources, type FetchBundle } from "./fetch-bundle";
 import type { FetchResult } from "./http";
+import { storeDurability } from "./db";
 import {
+  loadSourceLastGood,
   persistSuccessfulSources,
   restoreFailedSources,
+  saveSourceLastGood,
 } from "./last-good-store";
+import { isPersistablePriceMap, mergeCoinPrices } from "./price-fallback";
 import { ensureUserIndexStarted } from "./user-index/store";
 import type { DashboardPayload, PoolRow, ProtocolRow } from "./types";
 
@@ -131,6 +135,23 @@ function markRestoredStale(payload: DashboardPayload, staleKeys: string[]): Dash
     payload.sections.subsidies.data = markStale(payload.sections.subsidies.data);
     payload.sections.subsidies.status = "degraded";
   }
+  if (
+    payload.sections.users.data &&
+    ["graphqlUsers", "graphqlPools", "naviStats"].some((k) => stale.has(k))
+  ) {
+    payload.sections.users.data = markStale(payload.sections.users.data);
+    payload.sections.users.status = "degraded";
+    payload.sections.users.warnings = [
+      ...(payload.sections.users.warnings ?? []),
+      "Stale: user counts restored from persisted last-good source data",
+    ];
+  }
+  if (stale.has("coinPrices") && payload.sections.pools.data) {
+    payload.sections.pools.data = payload.sections.pools.data.map((row) =>
+      row.protocol_id === "navi" ? row : markStale(row),
+    );
+    payload.sections.pools.status = "degraded";
+  }
   const sourceHit: Record<string, string[]> = {
     navi_mcp: ["naviPools", "naviStats", "voloVaults"],
     defillama: ["chains", "historicalChainTvl", "stablecoins", "yields", "fees", "revenue", "protocol:navi-lending", "protocol:suilend", "protocol:fluid-lending", "protocol:current-lending"],
@@ -173,34 +194,138 @@ function finalizeStatus(payload: DashboardPayload, previous: DashboardPayload | 
   return payload;
 }
 
+async function reconcilePrices(bundle: FetchBundle): Promise<{ bundle: FetchBundle; stale: boolean; persist: boolean }> {
+  const saved = await loadSourceLastGood("coinPrices");
+  const savedPrices = (saved?.data ?? null) as Record<string, number> | null;
+  const freshPrices = bundle.coinPrices.ok ? bundle.coinPrices.data : null;
+  const merged = mergeCoinPrices(freshPrices, savedPrices);
+  const previousCount = savedPrices ? Object.keys(savedPrices).length : 0;
+  const persist = bundle.coinPrices.ok && isPersistablePriceMap(freshPrices, previousCount) && !merged.merged;
+  return {
+    bundle: {
+      ...bundle,
+      coinPrices: merged.prices && Object.keys(merged.prices).length
+        ? { ok: true, data: merged.prices, latencyMs: bundle.coinPrices.latencyMs, status: bundle.coinPrices.status ?? 200 }
+        : bundle.coinPrices,
+    },
+    stale: merged.merged || !bundle.coinPrices.ok,
+    persist,
+  };
+}
+
+async function restorePoolUsdFromStore(payload: DashboardPayload): Promise<DashboardPayload> {
+  const saved = await loadSourceLastGood("poolRows");
+  const previousRows = Array.isArray(saved?.data) ? (saved?.data as PoolRow[]) : null;
+  if (!previousRows || !payload.sections.pools.data) return payload;
+  const previousPayload = {
+    ...payload,
+    sections: {
+      ...payload.sections,
+      pools: { ...payload.sections.pools, data: previousRows, fetchedAt: saved?.fetchedAt ?? payload.sections.pools.fetchedAt },
+    },
+  };
+  return applyLastGood(payload, previousPayload);
+}
+
+function attachStoreHealth(
+  payload: DashboardPayload,
+  storeStatus: "live" | "degraded",
+  savedAt: string | null,
+): DashboardPayload {
+  const durability = storeDurability();
+  payload.meta.last_good_store = {
+    durable: durability.durable && storeStatus === "live",
+    kind: durability.kind,
+    status: storeStatus,
+    saved_at_utc: savedAt,
+  };
+  payload.meta.sources = [
+    ...payload.meta.sources.filter((s) => s.key !== "last_good_store"),
+    {
+      key: "last_good_store",
+      name: "Last-good store",
+      status: storeStatus === "live" && durability.durable ? "live" : "partial",
+      last_success_utc: savedAt,
+      cache_age_s: 0,
+      latency_ms: 0,
+      freshness_window_s: 0,
+      error: storeStatus === "degraded" ? "Last-good store unavailable; serving fresh source data" : null,
+      fallback: durability.durable
+        ? `Durable ${durability.kind}`
+        : "Last-good store is not durable",
+      endpoints: [],
+      fields: ["per-source last-good snapshots"],
+    },
+  ];
+  if (storeStatus === "degraded" && payload.overallStatus === "ok") payload.overallStatus = "partial";
+  return payload;
+}
+
 async function pull(trigger: "manual" | "auto" | "initial"): Promise<DashboardPayload> {
+  const fetched = await fetchAllSources();
+  const fetchedAt = new Date().toISOString();
+  let storeStatus: "live" | "degraded" = "live";
+  let working = fetched;
+  let staleKeys: string[] = [];
   try {
-    const fetched = await fetchAllSources();
-    const fetchedAt = new Date().toISOString();
-    await persistSuccessfulSources(sourceEntries(fetched), fetchedAt);
-    const restored = await restoreBundle(fetched);
-    const fresh = markRestoredStale(buildDashboardPayload(restored.bundle, trigger), restored.staleKeys);
-    const merged = finalizeStatus(
-      applyUserIndex(applyLastGood(fresh, cache?.payload ?? null)),
-      cache?.payload ?? null,
-    );
-    cache = { payload: merged, storedAt: Date.now() };
-    return merged;
-  } catch (err) {
-    if (cache?.payload) {
-      return applyUserIndex({
-        ...markStale(cache.payload),
-        overallStatus: "partial",
-        meta: {
-          ...cache.payload.meta,
-          served_from_last_good: true,
-          last_good_utc: cache.payload.valuationTimestampUtc,
-          refresh: { ...cache.payload.meta.refresh, status: "partial_failure", trigger },
-        },
-      });
-    }
-    throw err;
+    const priced = await reconcilePrices(fetched);
+    working = priced.bundle;
+    if (priced.stale) staleKeys.push("coinPrices");
+    const entries = sourceEntries(fetched).filter(([key]) => key !== "coinPrices" || priced.persist);
+    await persistSuccessfulSources(entries, fetchedAt);
+    const restored = await restoreBundle(working);
+    working = restored.bundle;
+    staleKeys = [...new Set([...staleKeys, ...restored.staleKeys])];
+  } catch {
+    storeStatus = "degraded";
+    working = fetched;
   }
+
+  const fresh = markRestoredStale(buildDashboardPayload(working, trigger), staleKeys);
+  if (!fetched.graphqlUsers.ok || !fetched.graphqlPools.ok || !fetched.naviStats.ok) {
+    if (fresh.sections.users.data) fresh.sections.users.data = markStale(fresh.sections.users.data);
+    fresh.sections.users.status = "degraded";
+    fresh.sections.users.warnings = [
+      ...(fresh.sections.users.warnings ?? []),
+      "Stale: user sources failed",
+    ];
+  }
+  let previous = cache?.payload ?? null;
+  if (!previous) {
+    try {
+      const savedRows = await loadSourceLastGood("poolRows");
+      if (Array.isArray(savedRows?.data)) {
+        previous = {
+          ...fresh,
+          sections: {
+            ...fresh.sections,
+            pools: {
+              ...fresh.sections.pools,
+              data: savedRows.data as PoolRow[],
+              fetchedAt: savedRows.fetchedAt,
+            },
+          },
+        };
+      }
+    } catch {
+      storeStatus = "degraded";
+    }
+  }
+  let merged = finalizeStatus(applyUserIndex(applyLastGood(fresh, previous)), previous);
+  try {
+    merged = await restorePoolUsdFromStore(merged);
+    const competitorUsdReady = (merged.sections.pools.data ?? [])
+      .filter((row) => row.protocol_id !== "navi")
+      .every((row) => row.supplied_usd.value !== null);
+    if (competitorUsdReady && merged.sections.pools.data) {
+      await saveSourceLastGood("poolRows", merged.sections.pools.data, fetchedAt);
+    }
+  } catch {
+    storeStatus = "degraded";
+  }
+  merged = attachStoreHealth(merged, storeStatus, fetchedAt);
+  cache = { payload: merged, storedAt: Date.now() };
+  return merged;
 }
 
 export async function getDashboard(opts: {
