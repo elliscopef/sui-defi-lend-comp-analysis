@@ -20,6 +20,11 @@ import { MetricValue } from "@/components/MetricValue";
 import { ProvenancePill } from "@/components/ProvenancePill";
 import { formatPct, formatUsd, maskActionText } from "@/lib/format";
 import { countdownParts, formatEt, formatEtDate } from "@/lib/time";
+import {
+  buildStrategyComparison,
+  DEFAULT_STRATEGY_ASSUMPTIONS,
+  type StrategyAssumptions,
+} from "@/lib/strategy";
 import type {
   DashboardPayload,
   Metric,
@@ -28,13 +33,14 @@ import type {
   ProtocolRow,
 } from "@/lib/types";
 
-type View = "pulse" | "macro" | "subsidies" | "pools" | "methodology";
+type View = "pulse" | "macro" | "subsidies" | "pools" | "strategy" | "methodology";
 
 const VIEWS: { id: View; href: string; label: string }[] = [
   { id: "pulse", href: "/pulse", label: "Pulse" },
   { id: "macro", href: "/macro", label: "Macro" },
-  { id: "subsidies", href: "/subsidies", label: "Subsidies" },
+  { id: "subsidies", href: "/subsidies", label: "War Room" },
   { id: "pools", href: "/pools", label: "Pools" },
+  { id: "strategy", href: "/strategy", label: "Strategy" },
   { id: "methodology", href: "/methodology", label: "Methodology" },
 ];
 
@@ -239,11 +245,7 @@ export function DashboardApp({ view }: { view: View }) {
           <div className="card">Loading live Sui DeFi intelligence…</div>
         ) : null}
         {error && !payload ? <div className="card text-[var(--risk)]">{error}</div> : null}
-        {payload?.overallStatus === "error" ? (
-          <div className="mb-6 rounded-lg border border-[var(--warning)] px-4 py-3 text-[13px] text-[var(--warning)]">
-            Live refresh failed — showing last good data where available.
-          </div>
-        ) : null}
+        {payload ? <HealthBanner payload={payload} /> : null}
         {payload && view === "pulse" ? <PulseView payload={payload} privacy={privacy} now={now} /> : null}
         {payload && view === "macro" ? (
           <MacroView payload={payload} privacy={privacy} timeframe={timeframe} />
@@ -252,6 +254,7 @@ export function DashboardApp({ view }: { view: View }) {
           <SubsidyView payload={payload} privacy={privacy} now={now} />
         ) : null}
         {payload && view === "pools" ? <PoolsView payload={payload} privacy={privacy} /> : null}
+        {payload && view === "strategy" ? <StrategyView payload={payload} privacy={privacy} /> : null}
         {payload && view === "methodology" ? <MethodologyView payload={payload} /> : null}
       </main>
 
@@ -260,6 +263,26 @@ export function DashboardApp({ view }: { view: View }) {
           {toast}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function HealthBanner({ payload }: { payload: DashboardPayload }) {
+  const bad = payload.meta.sources.filter((s) => s.status !== "live");
+  const scanning = payload.sections.users.data?.onchain_index?.status === "scanning";
+  if (!bad.length && payload.overallStatus === "ok" && !scanning) {
+    return (
+      <div className="mb-6 rounded-lg border border-[var(--hairline-active)] bg-[var(--mint-wash)] px-4 py-3 text-[13px]">
+        Data health: all sources live · updated {formatEt(payload.valuationTimestampUtc)}
+      </div>
+    );
+  }
+  return (
+    <div className="mb-6 rounded-lg border border-[var(--warning)] px-4 py-3 text-[13px] text-[var(--warning)]">
+      Data health: {payload.overallStatus}
+      {scanning ? " · on-chain user index still scanning" : ""}
+      {bad.length ? ` · ${bad.map((s) => `${s.name} ${s.status}`).join(", ")}` : ""}
+      {payload.overallStatus === "error" ? " · showing last good data where available" : ""}
     </div>
   );
 }
@@ -983,6 +1006,57 @@ function SubsidyView({
         </div>
       </section>
 
+      <section className="card">
+        <div className="micro mb-3">Fluid Merkl confirmation</div>
+        <p className="text-[14px] leading-6">
+          {payload.war_room?.fluid_merkl.note ?? "Merkl confirmation unavailable"}
+        </p>
+        <div className="mt-2 text-[12px] text-[var(--ink-muted)]">
+          Live budget{" "}
+          {payload.war_room?.fluid_merkl.budget_sui == null
+            ? "—"
+            : `${payload.war_room.fluid_merkl.budget_sui.toLocaleString("en-US")} SUI`}
+          {" · "}
+          End {payload.war_room?.fluid_merkl.end_utc ? formatEt(payload.war_room.fluid_merkl.end_utc) : "—"}
+          {payload.war_room?.fluid_merkl.mismatch ? " · mismatch flagged" : ""}
+        </div>
+      </section>
+
+      <section className="card table-wrap">
+        <div className="micro mb-3">Cliff timeline and estimated post-cliff APY</div>
+        <table>
+          <thead>
+            <tr>
+              <th>Campaign</th>
+              <th>Pool</th>
+              <th>End</th>
+              <th className="num">Days left</th>
+              <th className="num">Post-cliff APY</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(payload.war_room?.cliffs ?? []).map((c) => (
+              <tr key={c.campaign_id}>
+                <td>
+                  {c.name}
+                  <div className="text-[11px] text-[var(--ink-muted)]">{c.protocol_id}</div>
+                </td>
+                <td>{c.target_pool}</td>
+                <td className="num">{formatEt(c.end_utc)}</td>
+                <td className="num">{c.days_remaining == null ? "—" : c.days_remaining.toFixed(1)}</td>
+                <td className="num" title={c.formula}>
+                  {c.post_cliff_apy_pct == null ? "—" : `${c.post_cliff_apy_pct.toFixed(2)}%`}
+                  <div className="text-[11px] text-[var(--ink-muted)]">Estimate</div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="mt-3 text-[12px] text-[var(--ink-muted)]">
+          Estimated post-cliff APY = current base APY; incentive APY assumed to go to 0 after campaign end.
+        </p>
+      </section>
+
       <section className="card table-wrap">
         <div className="micro mb-3">Subsidy-to-revenue efficiency · protocol-level ratio uses 30d revenue ÷ 30</div>
         <table>
@@ -1167,6 +1241,9 @@ function PoolsView({ payload, privacy }: { payload: DashboardPayload; privacy: b
                 </th>
               ))}
               <th className="num">Borrows</th>
+              <th className="num">Native S/B</th>
+              <th className="num">Llama TVL</th>
+              <th className="num">TVL var</th>
               <th className="num">Base APY</th>
               <th className="num">Incentive APY</th>
               <th>Users</th>
@@ -1207,6 +1284,17 @@ function PoolTableRow({ row, privacy }: { row: PoolRow; privacy: boolean }) {
       </td>
       <td className="num">
         <MetricValue metric={row.borrows_usd} privacy={privacy} showPill={false} />
+      </td>
+      <td className="num text-[11px]">
+        <MetricValue metric={row.supplied_native} privacy={privacy} kind="token" showPill={false} />
+        {" / "}
+        <MetricValue metric={row.borrowed_native} privacy={privacy} kind="token" showPill={false} />
+      </td>
+      <td className="num">
+        <MetricValue metric={row.llama_tvl_usd} privacy={privacy} showPill={false} />
+      </td>
+      <td className="num">
+        <MetricValue metric={row.tvl_variance_pct} privacy={false} kind="pct" showPill={false} />
       </td>
       <td className="num">
         <MetricValue metric={row.base_supply_apy_pct} privacy={false} kind="pctPlain" showPill={false} />
@@ -1367,7 +1455,122 @@ function MethodologyView({ payload }: { payload: DashboardPayload }) {
             : ""}
           .
         </p>
-        <p className="mt-3">Change log: decision_engine.config_version {engine.config_version}.</p>
+        <p className="mt-3">
+          v2 pool liquidity: NAVI native amounts come from Open API / 1e9. Suilend, Current, and Fluid supplied and
+          borrowed amounts are read from Main Market / LendingState / VaultMarket objects, then priced with DefiLlama
+          coin prices. DefiLlama yields TVL is shown beside the on-chain USD figure with variance. DefiLlama pool TVL
+          often tracks available liquidity rather than total supplied, so a large labelled variance is a source
+          definition gap, not a rewritten number. Competitor borrow APY remains Unavailable because poolsBorrow is
+          paywalled.
+        </p>
+        <p className="mt-3">
+          Strategy view estimates are labelled as estimates. Cost = editable daily budget × horizon days. TVL effect
+          uses the on-screen elasticity assumption and is never presented as a live forecast.
+        </p>
+        <p className="mt-3">Change log: schema 2.0 · decision_engine.config_version {engine.config_version}.</p>
+      </section>
+    </div>
+  );
+}
+
+function StrategyView({ payload, privacy }: { payload: DashboardPayload; privacy: boolean }) {
+  const [assumptions, setAssumptions] = useState<StrategyAssumptions>(DEFAULT_STRATEGY_ASSUMPTIONS);
+  const live = payload.strategy_inputs ?? {
+    navi_tvl_usd: null,
+    navi_tvl_share_pct: null,
+    navi_incentive_apy_pct: null,
+    competitor_incentive_share_pct: null,
+    nearest_cliff_days: null,
+    navi_core_utilization_pct: null,
+  };
+  const comparison = buildStrategyComparison(live, assumptions);
+
+  function update<K extends keyof StrategyAssumptions>(key: K, value: StrategyAssumptions[K]) {
+    setAssumptions((prev) => ({ ...prev, [key]: value }));
+  }
+
+  return (
+    <div className="flex flex-col gap-6">
+      <section className="card">
+        <div className="micro mb-3">Editable assumptions · shown on screen, not hidden constants</div>
+        <div className="grid gap-3 md:grid-cols-3">
+          {(
+            [
+              ["aggressive_daily_budget_usd", "Aggressive daily budget USD"],
+              ["conservative_daily_budget_usd", "Conservative daily budget USD"],
+              ["aggressive_target_incentive_apy_pct", "Aggressive target incentive APY %"],
+              ["conservative_target_incentive_apy_pct", "Conservative target incentive APY %"],
+              ["tvl_elasticity_pct_per_incentive_pp", "TVL elasticity % per incentive pp"],
+              ["horizon_days", "Horizon days"],
+            ] as const
+          ).map(([key, label]) => (
+            <label key={key} className="text-[12px]">
+              {label}
+              <input
+                className="num mt-1 w-full rounded-lg border border-[var(--hairline)] px-3 py-2"
+                type="number"
+                value={assumptions[key]}
+                onChange={(e) => update(key, Number(e.target.value))}
+              />
+            </label>
+          ))}
+        </div>
+        <label className="mt-3 block text-[12px]">
+          Target pools
+          <input
+            className="mt-1 w-full rounded-lg border border-[var(--hairline)] px-3 py-2"
+            value={assumptions.target_pools.join(", ")}
+            onChange={(e) =>
+              update(
+                "target_pools",
+                e.target.value
+                  .split(",")
+                  .map((s) => s.trim().toUpperCase())
+                  .filter(Boolean),
+              )
+            }
+          />
+        </label>
+      </section>
+
+      <section className="grid gap-4 md:grid-cols-2">
+        {[comparison.aggressive, comparison.conservative].map((scenario) => (
+          <div key={scenario.id} className="card">
+            <div className="micro">{scenario.name}</div>
+            <div className="mt-3 space-y-2 text-[13px]">
+              <div>Daily budget {privacy ? "••••" : formatUsd(scenario.daily_budget_usd)}</div>
+              <div>Horizon cost {privacy ? "••••" : formatUsd(scenario.horizon_cost_usd)}</div>
+              <div>Target pools {scenario.target_pools.join(", ") || "—"}</div>
+              <div>Target incentive APY {scenario.target_incentive_apy_pct.toFixed(2)}%</div>
+              <div>
+                Incentive delta{" "}
+                {scenario.incentive_apy_delta_pp == null ? "—" : `${scenario.incentive_apy_delta_pp.toFixed(2)} pp`}
+              </div>
+              <div>
+                Estimated TVL change{" "}
+                {scenario.expected_tvl_change_pct == null ? "—" : `${scenario.expected_tvl_change_pct.toFixed(2)}%`}
+              </div>
+              <div>
+                Estimated TVL {scenario.expected_tvl_usd == null || privacy ? (privacy ? "••••" : "—") : formatUsd(scenario.expected_tvl_usd)}
+              </div>
+              <div>
+                Estimated share change{" "}
+                {scenario.expected_share_change_pp == null ? "—" : `${scenario.expected_share_change_pp.toFixed(2)} pp`}
+              </div>
+            </div>
+            <ul className="mt-3 list-disc pl-5 text-[12px] text-[var(--ink-muted)]">
+              {scenario.risks.map((risk) => (
+                <li key={risk}>{risk}</li>
+              ))}
+            </ul>
+            <p className="mt-3 text-[12px] text-[var(--ink-muted)]">{scenario.formula}</p>
+          </div>
+        ))}
+      </section>
+
+      <section className="card">
+        <div className="micro mb-2">Live recommendation</div>
+        <p className="text-[14px] leading-6">{comparison.recommendation}</p>
       </section>
     </div>
   );

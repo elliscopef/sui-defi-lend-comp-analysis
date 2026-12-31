@@ -6,6 +6,10 @@ import {
   TIMEOUTS,
 } from "./endpoints";
 import { fetchJson, postJson, type FetchResult } from "./http";
+import {
+  fetchCoinPricesUsd,
+  fetchOnchainPoolLiquidity,
+} from "./adapters/onchain-pools";
 
 export interface LlamaProtocol {
   name?: string;
@@ -37,6 +41,7 @@ export interface YieldPool {
   apyReward: number | null;
   apy: number | null;
   chain: string;
+  underlyingTokens?: string[] | null;
 }
 
 export interface MerklOpportunity {
@@ -79,7 +84,7 @@ export interface NaviPool {
   id: number;
   totalSupplyAmount: string;
   borrowedAmount: string;
-  token?: { symbol?: string; decimals?: number };
+  token?: { symbol?: string; decimals?: number; coinType?: string; price?: number };
   oracle?: { price?: string };
   supplyIncentiveApyInfo?: {
     vaultApr?: string;
@@ -180,6 +185,11 @@ export interface FetchBundle {
   naviStats: FetchResult<{ data: NaviStats }>;
   graphqlUsers: FetchResult<GraphqlUsers>;
   graphqlPools: FetchResult<GraphqlNaviPools>;
+  onchainPools: FetchResult<{
+    pools: import("./adapters/onchain-pools").OnchainPoolLiquidity[];
+    errors: string[];
+  }>;
+  coinPrices: FetchResult<Record<string, number>>;
 }
 
 async function wrap<T>(p: Promise<FetchResult<T>>): Promise<FetchResult<T>> {
@@ -222,6 +232,7 @@ export async function fetchAllSources(): Promise<FetchBundle> {
     naviStats,
     graphqlUsers,
     graphqlPools,
+    onchainPools,
     ...protocolResults
   ] = await Promise.all([
     wrap(fetchJson<FetchBundle["chains"] extends FetchResult<infer T> ? T : never>(ENDPOINTS.chains, TIMEOUTS.chains)),
@@ -283,6 +294,18 @@ export async function fetchAllSources(): Promise<FetchBundle> {
     wrap(fetchJson<{ data: NaviStats }>(ENDPOINTS.naviStats, TIMEOUTS.navi)),
     wrap(postJson<GraphqlUsers>(ENDPOINTS.suiGraphql, { query: GQL_PROTOCOL_USERS }, TIMEOUTS.graphql)),
     wrap(postJson<GraphqlNaviPools>(ENDPOINTS.suiGraphql, { query: GQL_NAVI_POOLS }, TIMEOUTS.graphql)),
+    wrap(
+      (async () => {
+        const started = Date.now();
+        const data = await fetchOnchainPoolLiquidity();
+        return {
+          ok: true as const,
+          data,
+          latencyMs: Date.now() - started,
+          status: 200,
+        };
+      })(),
+    ),
     ...protocolEntries,
   ]);
 
@@ -314,5 +337,25 @@ export async function fetchAllSources(): Promise<FetchBundle> {
     naviStats,
     graphqlUsers,
     graphqlPools,
+    onchainPools,
+    coinPrices: await wrap(
+      (async () => {
+        const types = onchainPools.ok
+          ? onchainPools.data.pools.map((p) => p.coin_type).filter((v): v is string => Boolean(v))
+          : [];
+        if (naviPools.ok) {
+          for (const pool of naviPools.data.data) {
+            if (pool.token?.coinType) types.push(pool.token.coinType);
+          }
+        }
+        const prices = await fetchCoinPricesUsd(types);
+        return {
+          ok: true as const,
+          data: prices,
+          latencyMs: 0,
+          status: 200,
+        };
+      })(),
+    ),
   };
 }

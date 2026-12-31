@@ -26,9 +26,13 @@ import type {
   UserCountMatrix,
 } from "./types";
 import { ENDPOINTS } from "./endpoints";
+import { indexOnchainPools } from "./adapters/onchain-pools";
+import { usdValue, utilizationPct, variancePct } from "./adapters/scale";
+import { scaleNaviAmount } from "./integrity";
+import { confirmFluidMerklCampaign, postCliffApyEstimate } from "./war-room";
 import { lookupPoolUsers } from "./user-index/scan";
 import { getUserIndexSnapshot } from "./user-index/store";
-import { poolKeyForSymbol } from "./user-index/symbols";
+import { normalizeCoinType, poolKeyForSymbol } from "./user-index/symbols";
 import type { IndexedProtocolId, ScanCoverage, UserIndexSnapshot } from "./user-index/types";
 
 const PROTOCOL_META: Record<ProtocolId, { name: string; slug: string }> = {
@@ -561,6 +565,11 @@ export function buildDashboardPayload(
       const total = basePlus === null ? null : basePlus + incentive;
       const user = naviPoolUsers[String(pool.id)];
       const depositors = user && Number.isFinite(user.depositors) ? user.depositors : null;
+      const suppliedNative = scaleNaviAmount(pool.totalSupplyAmount);
+      const borrowedNative = scaleNaviAmount(pool.borrowedAmount);
+      const llamaNavi = yieldPools.find(
+        (yp) => yp.project === "navi-lending" && yp.symbol.toUpperCase() === symbol.toUpperCase(),
+      );
       pools.push({
         pool_id: `navi-${pool.id}`,
         protocol_id: "navi",
@@ -576,6 +585,28 @@ export function buildDashboardPayload(
           method: "borrowedAmount / 1e9 × oracle.price",
           reason: "NAVI borrowed USD unavailable",
         }),
+        supplied_native: metric(suppliedNative, "token", "live", "navi_mcp", fetchedAt, {
+          method: "totalSupplyAmount / 1e9",
+          reason: "NAVI supplied native unavailable",
+        }),
+        borrowed_native: metric(borrowedNative, "token", "live", "navi_mcp", fetchedAt, {
+          method: "borrowedAmount / 1e9",
+          reason: "NAVI borrowed native unavailable",
+        }),
+        llama_tvl_usd: metric(llamaNavi?.tvlUsd ?? null, "usd", "live", "defillama", fetchedAt, {
+          reason: "DefiLlama NAVI pool TVL unavailable",
+        }),
+        tvl_variance_pct: metric(
+          variancePct(supplied, llamaNavi?.tvlUsd ?? null),
+          "pct",
+          "estimated",
+          "derived",
+          fetchedAt,
+          {
+            method: "(NAVI Open API supplied USD − DefiLlama yields TVL) / DefiLlama yields TVL",
+            reason: "TVL variance unavailable",
+          },
+        ),
         utilization_pct: metric(util, "pct", "estimated", "derived", fetchedAt, {
           method: "borrowed ÷ supplied (NAVI native, 1e9 scaling)",
           reason: "Utilization unavailable",
@@ -625,6 +656,16 @@ export function buildDashboardPayload(
     warningsPools.push(`NAVI Open API pools: ${bundle.naviPools.error}`);
   }
 
+  const onchainIndex = bundle.onchainPools.ok
+    ? indexOnchainPools(bundle.onchainPools.data.pools)
+    : {};
+  if (!bundle.onchainPools.ok) {
+    warningsPools.push(`On-chain competitor reserves: ${bundle.onchainPools.error}`);
+  } else if (bundle.onchainPools.data.errors.length) {
+    warningsPools.push(...bundle.onchainPools.data.errors);
+  }
+  const prices = bundle.coinPrices.ok ? bundle.coinPrices.data : {};
+
   for (const yp of yieldPools) {
     const protocolId = protocolIdFromYieldsProject(yp.project);
     if (!protocolId || protocolId === "navi") continue;
@@ -638,6 +679,27 @@ export function buildDashboardPayload(
         : yp.apyReward && yp.apyReward > 0
           ? null
           : 0;
+    const underlying = yp.underlyingTokens?.[0] ?? null;
+    const onchainByCoin =
+      underlying && bundle.onchainPools.ok
+        ? bundle.onchainPools.data.pools.find(
+            (p) =>
+              p.protocol_id === protocolId &&
+              p.coin_type &&
+              normalizeCoinType(p.coin_type) === normalizeCoinType(underlying),
+          )
+        : undefined;
+    const onchain = onchainByCoin ?? onchainIndex[`${protocolId}:${poolKeyForSymbol(yp.symbol)}`];
+    const price =
+      onchain?.coin_type != null
+        ? (prices[onchain.coin_type] ?? prices[onchain.coin_type.replace(/^0x/, "")] ?? null)
+        : null;
+    const suppliedNative = onchain?.supplied_native ?? null;
+    const borrowedNative = onchain?.borrowed_native ?? null;
+    const llamaTvl = typeof yp.tvlUsd === "number" ? yp.tvlUsd : null;
+    const suppliedUsd = usdValue(suppliedNative, price) ?? llamaTvl;
+    const borrowedUsd = usdValue(borrowedNative, price);
+    const util = utilizationPct(suppliedNative, borrowedNative);
     pools.push({
       pool_id: yp.pool,
       protocol_id: protocolId,
@@ -645,21 +707,40 @@ export function buildDashboardPayload(
       asset_class: classifyAsset(yp.symbol),
       pool_label: `${PROTOCOL_META[protocolId].name} ${yp.symbol}`,
       pool_meta: yp.poolMeta,
-      supplied_usd: metric(yp.tvlUsd, "usd", "live", "defillama", fetchedAt, {
+      supplied_usd: metric(suppliedUsd, "usd", onchain && price !== null ? "live" : "live", onchain && price !== null ? "sui_rpc" : "defillama", fetchedAt, {
+        method: onchain && price !== null ? `${onchain.method}; USD = native × DefiLlama coin price` : "DefiLlama yields TVL fallback",
         reason: "Pool TVL unavailable",
       }),
-      borrows_usd: unavailable(
-        "usd",
-        "defillama",
-        "Per-pool borrows unavailable on keyless yields API",
-        fetchedAt,
-      ),
-      utilization_pct: unavailable(
+      borrows_usd: metric(borrowedUsd, "usd", borrowedUsd === null ? "unavailable" : "live", "sui_rpc", fetchedAt, {
+        method: onchain?.method,
+        reason: "On-chain borrowed amount or coin price unavailable",
+      }),
+      supplied_native: metric(suppliedNative, "token", suppliedNative === null ? "unavailable" : "live", "sui_rpc", fetchedAt, {
+        method: onchain?.method,
+        reason: "On-chain supplied native unavailable",
+      }),
+      borrowed_native: metric(borrowedNative, "token", borrowedNative === null ? "unavailable" : "live", "sui_rpc", fetchedAt, {
+        method: onchain?.method,
+        reason: "On-chain borrowed native unavailable",
+      }),
+      llama_tvl_usd: metric(llamaTvl, "usd", "live", "defillama", fetchedAt, {
+        reason: "DefiLlama yields TVL unavailable",
+      }),
+      tvl_variance_pct: metric(
+        variancePct(usdValue(suppliedNative, price), llamaTvl),
         "pct",
-        "defillama",
-        "Per-pool utilization unavailable without keyless borrow amounts",
+        "estimated",
+        "derived",
         fetchedAt,
+        {
+          method: "(on-chain supplied USD − DefiLlama yields TVL) / DefiLlama yields TVL",
+          reason: "TVL variance unavailable",
+        },
       ),
+      utilization_pct: metric(util, "pct", util === null ? "unavailable" : "estimated", "derived", fetchedAt, {
+        method: "on-chain borrowed native ÷ supplied native",
+        reason: "Utilization unavailable",
+      }),
       base_supply_apy_pct: metric(joined.baseApy, "pct", "live", "defillama", fetchedAt, {
         reason: "Base APY unavailable",
       }),
@@ -1262,6 +1343,10 @@ export function buildDashboardPayload(
       ENDPOINTS.wormhole7d,
       ENDPOINTS.wormhole30d,
     ], ["7d/30d Sui net flow fallback"]),
+    health("sui_reserves", "Sui reserve liquidity", [bundle.onchainPools, bundle.coinPrices], 900, [
+      ENDPOINTS.suiGraphql,
+      "https://coins.llama.fi/prices/current",
+    ], ["Suilend/Current/Fluid supplied and borrowed native", "coin USD prices"]),
   ];
 
   const sectionsOk = [macro, protocolRows.length ? protocolRows : null, campaigns, pools.length ? pools : null, users];
@@ -1273,7 +1358,7 @@ export function buildDashboardPayload(
     totalRefreshMs: Date.now() - bundle.startedAt,
     overallStatus,
     meta: {
-      schema_version: "1.0",
+      schema_version: "2.0",
       generated_at_utc: nowIso,
       as_of_et: formatEt(nowIso),
       refresh: {
@@ -1318,7 +1403,67 @@ export function buildDashboardPayload(
       ),
     },
     decision_engine: decision,
+    war_room: buildWarRoom(campaigns, pools),
+    strategy_inputs: {
+      navi_tvl_usd: protocolRows.find((p) => p.id === "navi")?.tvl_usd.value ?? null,
+      navi_tvl_share_pct: protocolRows.find((p) => p.id === "navi")?.tvl_share_pct.value ?? null,
+      navi_incentive_apy_pct: (() => {
+        const naviPools = pools.filter((p) => p.protocol_id === "navi" && p.incentive_supply_apy_pct.value !== null);
+        if (!naviPools.length) return null;
+        const weight = naviPools.reduce((a, p) => a + (p.supplied_usd.value ?? 0), 0);
+        if (weight <= 0) return null;
+        return (
+          naviPools.reduce(
+            (a, p) => a + (p.incentive_supply_apy_pct.value ?? 0) * (p.supplied_usd.value ?? 0),
+            0,
+          ) / weight
+        );
+      })(),
+      competitor_incentive_share_pct: decisionInputs.competitorIncentiveSharePct.value,
+      nearest_cliff_days: decisionInputs.nearestCompetitorCliffDays.value,
+      navi_core_utilization_pct: decisionInputs.naviCoreUtilizationPct.value,
+    },
   });
+}
+
+function buildWarRoom(campaigns: SubsidyCampaign[], pools: PoolRow[]) {
+  const fluid = campaigns.find((c) => c.protocol_id === "fluid" && c.status === "active");
+  const confirm = confirmFluidMerklCampaign({
+    amount: fluid?.total_budget_sui.value ?? null,
+    decimals: 0,
+    endTimestamp: fluid ? Math.floor(Date.parse(fluid.end_utc) / 1000) : null,
+  });
+  return {
+    fluid_merkl: {
+      budget_sui: confirm.budget_sui,
+      end_utc: confirm.end_utc,
+      mismatch: confirm.mismatch,
+      note: confirm.note,
+    },
+    cliffs: campaigns
+      .filter((c) => c.status === "active")
+      .map((c) => {
+        const pool = pools.find(
+          (p) =>
+            p.protocol_id === c.protocol_id &&
+            p.asset_symbol.toUpperCase() === c.target_pool.toUpperCase(),
+        );
+        const estimate = postCliffApyEstimate(
+          pool?.base_supply_apy_pct.value ?? null,
+          pool?.incentive_supply_apy_pct.value ?? c.incentive_apr_pct.value,
+        );
+        return {
+          campaign_id: c.campaign_id,
+          protocol_id: c.protocol_id,
+          name: c.name,
+          target_pool: c.target_pool,
+          end_utc: c.end_utc,
+          days_remaining: c.days_remaining.value,
+          post_cliff_apy_pct: estimate.value,
+          formula: estimate.formula,
+        };
+      }),
+  };
 }
 
 function coverageProvenance(coverage: ScanCoverage, fetchedAt: string | null): Provenance {

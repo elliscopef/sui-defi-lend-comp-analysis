@@ -10,7 +10,7 @@ export type SourceKey =
 
 export type ProtocolId = "navi" | "suilend" | "fluid" | "current";
 export type AssetClass = "usdc" | "usdsui" | "sui" | "lst" | "btc" | "other";
-export type Unit = "usd" | "sui" | "pct" | "pp" | "count" | "ratio" | "days";
+export type Unit = "usd" | "sui" | "pct" | "pp" | "count" | "ratio" | "days" | "token";
 
 export interface Metric {
   value: number | null;
@@ -178,6 +178,10 @@ export interface PoolRow {
   pool_meta: string | null;
   supplied_usd: Metric;
   borrows_usd: Metric;
+  supplied_native: Metric;
+  borrowed_native: Metric;
+  llama_tvl_usd: Metric;
+  tvl_variance_pct: Metric;
   utilization_pct: Metric;
   base_supply_apy_pct: Metric;
   incentive_supply_apy_pct: Metric;
@@ -266,6 +270,32 @@ export interface DashboardPayload {
     users: SectionResult<UserCountMatrix>;
   };
   decision_engine: DecisionEngine;
+  war_room?: {
+    fluid_merkl: {
+      budget_sui: number | null;
+      end_utc: string | null;
+      mismatch: boolean;
+      note: string;
+    };
+    cliffs: Array<{
+      campaign_id: string;
+      protocol_id: string;
+      name: string;
+      target_pool: string;
+      end_utc: string;
+      days_remaining: number | null;
+      post_cliff_apy_pct: number | null;
+      formula: string;
+    }>;
+  };
+  strategy_inputs?: {
+    navi_tvl_usd: number | null;
+    navi_tvl_share_pct: number | null;
+    navi_incentive_apy_pct: number | null;
+    competitor_incentive_share_pct: number | null;
+    nearest_cliff_days: number | null;
+    navi_core_utilization_pct: number | null;
+  };
 }
 
 export interface UserCountMatrix {
