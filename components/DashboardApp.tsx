@@ -73,6 +73,7 @@ export function DashboardApp({ view }: { view: View }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshLabel, setRefreshLabel] = useState("↻ Refresh Live Data");
+  const [buildInfo, setBuildInfo] = useState<{ commit: string; built_at_utc: string | null } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [privacy, setPrivacy] = useState(false);
   const [healthOpen, setHealthOpen] = useState(false);
@@ -94,9 +95,7 @@ export function DashboardApp({ view }: { view: View }) {
     if (refresh) {
       setRefreshing(true);
       setDim(true);
-      setRefreshLabel(
-        `Refreshing… ${payload?.meta.refresh.sources_done ?? 0}/${payload?.meta.refresh.sources_total ?? 6}`,
-      );
+      setRefreshLabel(`Refreshing… 0/${payload?.meta.refresh.sources_total ?? 6}`);
     } else {
       setLoading(true);
     }
@@ -139,7 +138,16 @@ export function DashboardApp({ view }: { view: View }) {
       setRefreshing(false);
       setDim(false);
     }
-  }, [payload?.meta.refresh.sources_done, payload?.meta.refresh.sources_total]);
+  }, [payload?.meta.refresh.sources_total]);
+
+  useEffect(() => {
+    void fetch("/api/version", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (json?.commit) setBuildInfo(json);
+      })
+      .catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     void load(false);
@@ -179,6 +187,8 @@ export function DashboardApp({ view }: { view: View }) {
               <Link
                 key={item.id}
                 href={item.href}
+                aria-label={item.label}
+                aria-current={view === item.id ? "page" : undefined}
                 className={`rounded-lg px-3 py-1.5 text-[13px] ${
                   view === item.id
                     ? "bg-[var(--mint-wash)] text-[var(--deep-teal)]"
@@ -193,6 +203,8 @@ export function DashboardApp({ view }: { view: View }) {
             <button
               type="button"
               onClick={() => setHealthOpen((v) => !v)}
+              aria-expanded={healthOpen}
+              aria-label="Toggle data source health"
               className="num inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--hairline)] px-3 py-1 text-[12px]"
             >
               <span
@@ -220,6 +232,8 @@ export function DashboardApp({ view }: { view: View }) {
                   type="button"
                   disabled={view !== "macro" && view !== "subsidies"}
                   onClick={() => setTimeframe(tf)}
+                  aria-label={`Show ${tf} timeframe`}
+                  aria-pressed={timeframe === tf}
                   className={`num rounded-md px-2 py-1 text-[11px] ${
                     timeframe === tf ? "bg-[var(--mint-wash)] text-[var(--deep-teal)]" : "text-[var(--ink-muted)]"
                   } disabled:opacity-40`}
@@ -267,6 +281,11 @@ export function DashboardApp({ view }: { view: View }) {
         {payload && view === "strategy" ? <StrategyView payload={payload} privacy={privacy} /> : null}
         {payload && view === "methodology" ? <MethodologyView payload={payload} /> : null}
       </main>
+
+      <footer className="shell pb-6 text-[12px] text-[var(--ink-muted)]">
+        Build {buildInfo?.commit ?? "unknown"}
+        {buildInfo?.built_at_utc ? ` · ${buildInfo.built_at_utc}` : ""}
+      </footer>
 
       {toast ? (
         <div className="fixed bottom-4 right-4 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-4 py-2 text-[13px] shadow-sm">
@@ -1185,6 +1204,8 @@ function PoolsView({ payload, privacy }: { payload: DashboardPayload; privacy: b
             key={id}
             type="button"
             onClick={() => setAsset(id)}
+            aria-label={`Filter pools by ${label}`}
+            aria-pressed={asset === id}
             className={`rounded-lg px-3 py-1.5 text-[13px] ${
               asset === id ? "bg-[var(--mint-wash)] text-[var(--deep-teal)]" : "border border-[var(--hairline)]"
             }`}
@@ -1195,6 +1216,8 @@ function PoolsView({ payload, privacy }: { payload: DashboardPayload; privacy: b
         <button
           type="button"
           onClick={() => setHideDust((v) => !v)}
+          aria-pressed={hideDust}
+          aria-label={hideDust ? "Show dust pools" : "Hide dust pools"}
           className="rounded-lg border border-[var(--hairline)] px-3 py-1.5 text-[13px]"
         >
           {hideDust ? "Show dust pools" : "Hide dust pools"}
@@ -1253,6 +1276,7 @@ function PoolsView({ payload, privacy }: { payload: DashboardPayload; privacy: b
                 <th
                   key={key}
                   className={key === "asset_symbol" ? "" : "num"}
+                  aria-label={`Sort pools by ${label}`}
                   onClick={() => {
                     if (sortKey === key) setDir(dir === "asc" ? "desc" : "asc");
                     else {

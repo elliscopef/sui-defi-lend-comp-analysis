@@ -172,8 +172,18 @@ export function buildDashboardPayload(
     ? bundle.chains.data.find((c) => c.name === "Sui")
     : undefined;
   const chainTvl = suiChain?.tvl ?? null;
-  const hist = bundle.historicalChainTvl.ok ? bundle.historicalChainTvl.data : [];
-  const stables = bundle.stablecoins.ok ? bundle.stablecoins.data : [];
+  const hist =
+    bundle.historicalChainTvl.ok && Array.isArray(bundle.historicalChainTvl.data)
+      ? bundle.historicalChainTvl.data
+      : [];
+  const stables =
+    bundle.stablecoins.ok && Array.isArray(bundle.stablecoins.data) ? bundle.stablecoins.data : [];
+  if (bundle.historicalChainTvl.ok && !Array.isArray(bundle.historicalChainTvl.data)) {
+    warningsMacro.push("historicalChainTvl malformed: expected an array");
+  }
+  if (bundle.stablecoins.ok && !Array.isArray(bundle.stablecoins.data)) {
+    warningsMacro.push("stablecoins malformed: expected an array");
+  }
   const stable = stableDelta(stables, 30);
   const bridgedLatest = stables.at(-1)?.totalBridgedToUSD?.peggedUSD ?? null;
   const bridgedPrev = (() => {
@@ -352,8 +362,14 @@ export function buildDashboardPayload(
           },
         };
 
-  const merklOpps = bundle.merklOpportunities.ok ? bundle.merklOpportunities.data : [];
-  const merklCamps = bundle.merklCampaigns.ok ? bundle.merklCampaigns.data : [];
+  const merklOpps =
+    bundle.merklOpportunities.ok && Array.isArray(bundle.merklOpportunities.data)
+      ? bundle.merklOpportunities.data
+      : [];
+  const merklCamps =
+    bundle.merklCampaigns.ok && Array.isArray(bundle.merklCampaigns.data)
+      ? bundle.merklCampaigns.data
+      : [];
   const fluidUsdcOpp = merklOpps.find(
     (o) =>
       (o.protocol?.id ?? "").toLowerCase() === "fluid" &&
@@ -394,7 +410,7 @@ export function buildDashboardPayload(
         campaign_id: camp.campaignId,
         protocol_id,
         source: "merkl",
-        name: opp?.name ?? camp.type,
+        name: opp?.name ?? (camp.type === "FLUID_SUI_LENDING" ? "Fluid USDC lending" : "Merkl campaign"),
         target_pool: target,
         side:
           camp.params?.distributionMethodParameters?.distributionSettings?.side === "borrow"
@@ -879,72 +895,6 @@ export function buildDashboardPayload(
     });
   }
 
-  if (!bundle.yields.ok && bundle.onchainPools.ok) {
-    for (const onchain of bundle.onchainPools.data.pools) {
-      const price = onchain.coin_type ? bundle.coinPrices.ok ? bundle.coinPrices.data[onchain.coin_type] ?? null : null : null;
-      const suppliedUsd = usdValue(onchain.supplied_native, price);
-      const borrowedUsd = usdValue(onchain.borrowed_native, price);
-      pools.push({
-        pool_id: `${onchain.protocol_id}-${onchain.symbol}`,
-        protocol_id: onchain.protocol_id,
-        asset_symbol: onchain.symbol,
-        asset_class: classifyAsset(onchain.symbol),
-        pool_label: `${PROTOCOL_META[onchain.protocol_id].name} ${onchain.symbol}`,
-        pool_meta: onchain.protocol_id === "current" ? "MainMarket" : null,
-        supplied_usd: metric(suppliedUsd, "usd", suppliedUsd === null ? "unavailable" : "live", "sui_rpc", fetchedAt, {
-          method: onchain.method,
-          reason: "On-chain gross supplied USD unavailable",
-        }),
-        borrows_usd: metric(borrowedUsd, "usd", borrowedUsd === null ? "unavailable" : "live", "sui_rpc", fetchedAt, {
-          method: onchain.method,
-          reason: "On-chain borrowed USD unavailable",
-        }),
-        net_available_usd: metric(
-          suppliedUsd !== null && borrowedUsd !== null ? suppliedUsd - borrowedUsd : null,
-          "usd",
-          "estimated",
-          "derived",
-          fetchedAt,
-          { method: "gross supplied USD − borrowed USD" },
-        ),
-        supplied_native: metric(onchain.supplied_native, "token", onchain.supplied_native === null ? "unavailable" : "live", "sui_rpc", fetchedAt, { method: onchain.method }),
-        borrowed_native: metric(onchain.borrowed_native, "token", onchain.borrowed_native === null ? "unavailable" : "live", "sui_rpc", fetchedAt, { method: onchain.method }),
-        net_available_native: metric(
-          onchain.supplied_native !== null && onchain.borrowed_native !== null
-            ? onchain.supplied_native - onchain.borrowed_native
-            : null,
-          "token",
-          "estimated",
-          "derived",
-          fetchedAt,
-          { method: "gross supplied native − borrowed native" },
-        ),
-        llama_tvl_usd: unavailable("usd", "defillama", "DefiLlama yields unavailable", fetchedAt),
-        tvl_variance_pct: unavailable("pct", "derived", "DefiLlama yields unavailable", fetchedAt),
-        liquidity_basis: "gross_supplied",
-        utilization_pct: metric(utilizationPct(onchain.supplied_native, onchain.borrowed_native), "pct", "estimated", "derived", fetchedAt, {
-          method: "on-chain borrowed native ÷ supplied native",
-        }),
-        base_supply_apy_pct: unavailable("pct", "defillama", "DefiLlama yields unavailable", fetchedAt),
-        underlying_yield_apy_pct: unavailable("pct", "defillama", "DefiLlama yields unavailable", fetchedAt),
-        incentive_supply_apy_pct: unavailable("pct", "defillama", "DefiLlama yields unavailable", fetchedAt),
-        total_supply_apy_pct: unavailable("pct", "defillama", "DefiLlama yields unavailable", fetchedAt),
-        base_borrow_apy_pct: unavailable("pct", "defillama", "poolsBorrow paywalled", fetchedAt),
-        incentive_borrow_apy_pct: unavailable("pct", "defillama", "No keyless competitor borrow incentive APY", fetchedAt),
-        subsidy_usd_per_day: unavailable("usd", "merkl", "Pool-level daily subsidy unavailable", fetchedAt),
-        users: {
-          value: null,
-          kind: null,
-          provenance: "unavailable",
-          source: "sui_rpc",
-          method: null,
-          reason: "User index applied after payload build",
-          label: "Users",
-        },
-        provenance: "live",
-      });
-    }
-  }
 
   // Attach base APR onto Fluid USDC campaign after pool join
   const fluidUsdcPool = pools.find(
@@ -1072,7 +1022,7 @@ export function buildDashboardPayload(
       tvl_usd: metric(tvl, "usd", fetched?.ok ? "live" : "unavailable", "defillama", fetchedAt, {
         reason: `${slug} Sui TVL unavailable`,
       }),
-      borrows_usd: metric(borrows, "usd", "live", "defillama", fetchedAt, {
+      borrows_usd: metric(borrows, "usd", fetched?.ok ? "live" : "unavailable", "defillama", fetchedAt, {
         reason: `${slug} Sui borrows unavailable`,
       }),
       utilization_pct: metric(util, "pct", "estimated", "derived", fetchedAt, {
@@ -1092,7 +1042,11 @@ export function buildDashboardPayload(
         subsidyByProtocol[id].confirmed ? "live" : "unavailable",
         "merkl",
         fetchedAt,
-        { reason: "Merkl live campaigns unavailable" },
+        {
+          reason: bundle.merklCampaigns.ok
+            ? "No live Merkl campaign for this protocol"
+            : "Merkl live campaigns unavailable",
+        },
       ),
       subsidy_sui_per_day: metric(
         subSui,
@@ -1100,7 +1054,11 @@ export function buildDashboardPayload(
         subsidyByProtocol[id].confirmed ? "live" : "unavailable",
         "merkl",
         fetchedAt,
-        { reason: "Merkl live campaigns unavailable" },
+        {
+          reason: bundle.merklCampaigns.ok
+            ? "No live Merkl campaign for this protocol"
+            : "Merkl live campaigns unavailable",
+        },
       ),
       revenue_per_1m_tvl_annualized: metric(revPer1m, "usd", "estimated", "derived", fetchedAt, {
         method: "(30d revenue ÷ 30 × 365) ÷ TVL × 1,000,000",
@@ -1233,14 +1191,25 @@ export function buildDashboardPayload(
     .map(protocolRow)
     .filter((r): r is ProtocolRow => r !== null);
 
+  const missingTvl = protocolRows.some((r) => r.tvl_usd.value === null);
+  if (missingTvl) {
+    warningsProtocols.push("One or more protocol TVLs are missing; market shares are unavailable and were not renormalized");
+  }
   const tvlSum = protocolRows.reduce((a, r) => a + (r.tvl_usd.value ?? 0), 0);
   const borrowSum = protocolRows.reduce((a, r) => a + (r.borrows_usd.value ?? 0), 0);
   const revSum = protocolRows.reduce((a, r) => a + (r.revenue_30d_usd.value ?? 0), 0);
   for (const row of protocolRows) {
-    if (row.tvl_usd.value !== null && tvlSum > 0) {
+    if (!missingTvl && row.tvl_usd.value !== null && tvlSum > 0) {
       row.tvl_share_pct = metric((row.tvl_usd.value / tvlSum) * 100, "pct", "estimated", "derived", fetchedAt, {
         method: "Share of 4-protocol TVL total",
       });
+    } else if (missingTvl) {
+      row.tvl_share_pct = unavailable(
+        "pct",
+        "derived",
+        "TVL share unavailable because one or more protocol TVLs are missing",
+        fetchedAt,
+      );
     }
     if (row.borrows_usd.value !== null && borrowSum > 0) {
       row.borrow_share_pct = metric(
@@ -1472,7 +1441,13 @@ export function buildDashboardPayload(
   const sectionsOk = [macro, protocolRows.length ? protocolRows : null, campaigns, pools.length ? pools : null, users];
   const failed = sectionsOk.filter((s) => s === null).length;
   const failureWarnings = [...warningsMacro, ...warningsPools, ...warningsProtocols, ...warningsSubs, ...warningsUsers];
-  const overallStatus = failed === 0 ? (failureWarnings.length ? "partial" : "ok") : failed >= 3 ? "error" : "partial";
+  const protocolsIncomplete = protocolRows.some((r) => r.tvl_usd.value === null);
+  const overallStatus =
+    failed >= 3
+      ? "error"
+      : failed > 0 || failureWarnings.length || protocolsIncomplete
+        ? "partial"
+        : "ok";
 
   return applyUserIndex({
     valuationTimestampUtc: nowIso,
@@ -1756,15 +1731,12 @@ function health(
   };
 }
 
-function markStale<T>(value: T): T {
+export function markStale<T>(value: T): T {
   if (!value || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map((item) => markStale(item)) as T;
-  const record = value as Record<string, unknown>;
-  if ("provenance" in record && record.provenance === "live") {
-    return { ...record, provenance: "stale" } as T;
-  }
   const next: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(record)) next[k] = markStale(v);
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) next[k] = markStale(v);
+  if (next.provenance === "live" || next.provenance === "estimated") next.provenance = "stale";
   return next as T;
 }
 
@@ -1777,7 +1749,48 @@ export function applyLastGood(
   for (const key of keys) {
     const cur = fresh.sections[key];
     const prev = previous.sections[key];
-    if ((cur.status === "error" || cur.data === null) && prev.data !== null) {
+    const freshMissing = cur.status === "error" || cur.data === null;
+    if (key === "protocols" && Array.isArray(cur.data) && Array.isArray(prev.data)) {
+      let restored = false;
+      const mergedRows = (cur.data as ProtocolRow[]).map((row) => {
+        const prevRow = (prev.data as ProtocolRow[]).find((p) => p.id === row.id);
+        if (row.tvl_usd.value === null && prevRow?.tvl_usd.value != null) {
+          restored = true;
+          return markStale(prevRow);
+        }
+        return row;
+      });
+      if (restored) {
+        const allPresent = mergedRows.every((row) => row.tvl_usd.value !== null);
+        const sum = mergedRows.reduce((a, row) => a + (row.tvl_usd.value ?? 0), 0);
+        for (const row of mergedRows) {
+          if (allPresent && sum > 0 && row.tvl_usd.value !== null) {
+            row.tvl_share_pct = {
+              ...row.tvl_share_pct,
+              value: (row.tvl_usd.value / sum) * 100,
+              provenance: "stale",
+              reason: undefined,
+              method: "Share of 4-protocol TVL total, using last-good TVL where a source failed",
+            };
+          }
+        }
+        fresh.sections.protocols = {
+          ...cur,
+          data: mergedRows,
+          status: "degraded",
+          warnings: [
+            ...(cur.warnings ?? []),
+            `Stale: restored protocol TVL from last-known-good from ${prev.fetchedAt}`,
+          ],
+        };
+      }
+      continue;
+    }
+    const poolGap =
+      key === "pools" &&
+      Array.isArray(prev.data) &&
+      (!Array.isArray(cur.data) || (cur.data as PoolRow[]).length < (prev.data as PoolRow[]).length);
+    if ((freshMissing || poolGap) && prev.data !== null) {
       fresh.sections[key] = {
         ...prev,
         data: markStale(prev.data),

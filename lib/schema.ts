@@ -52,6 +52,19 @@ export const llamaProtocolSchema = z
   })
   .passthrough();
 
+export const historicalChainTvlSchema = z.array(
+  z.object({
+    date: z.number(),
+    tvl: z.number(),
+  }).passthrough(),
+);
+
+export const stablecoinsSchema = z.array(
+  z.object({
+    date: z.union([z.string(), z.number()]),
+  }).passthrough(),
+);
+
 export const voloVaultsSchema = z.object({
   data: z.array(
     z.object({

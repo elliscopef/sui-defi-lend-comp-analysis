@@ -12,10 +12,12 @@ import {
 } from "./adapters/onchain-pools";
 import {
   chainsSchema,
+  historicalChainTvlSchema,
   llamaProtocolSchema,
   merklListSchema,
   naviPoolsSchema,
   naviStatsSchema,
+  stablecoinsSchema,
   validateOrFail,
   voloVaultsSchema,
   yieldsSchema,
@@ -324,6 +326,14 @@ export async function fetchAllSources(): Promise<FetchBundle> {
       (async () => {
         const started = Date.now();
         const data = await fetchOnchainPoolLiquidity();
+        if (!data.pools.length) {
+          return {
+            ok: false as const,
+            error: data.errors.join("; ") || "All on-chain reserve reads failed",
+            latencyMs: Date.now() - started,
+            status: 200,
+          };
+        }
         return {
           ok: true as const,
           data,
@@ -345,8 +355,8 @@ export async function fetchAllSources(): Promise<FetchBundle> {
   return {
     startedAt,
     chains: validateResult(chains, chainsSchema, "chains"),
-    historicalChainTvl,
-    stablecoins,
+    historicalChainTvl: validateResult(historicalChainTvl, historicalChainTvlSchema, "historicalChainTvl"),
+    stablecoins: validateResult(stablecoins, stablecoinsSchema, "stablecoins"),
     dexs,
     suiPrice,
     suiPct1d,

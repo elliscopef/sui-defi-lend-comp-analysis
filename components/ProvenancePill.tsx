@@ -28,6 +28,7 @@ export function ProvenancePill({
   return (
     <span
       title={title}
+      aria-label={`${label || LABELS[provenance]} status`}
       className={`num inline-flex h-5 items-center gap-1 rounded-full px-2 text-[11px] ${STYLES[provenance]}`}
     >
       {provenance === "live" ? (
