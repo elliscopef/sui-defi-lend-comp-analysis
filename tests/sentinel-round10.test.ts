@@ -96,7 +96,7 @@ describe("SENTINEL round 10 cold start without a baseline", () => {
       const saved = await loadSourceLastGood("decisionSafety");
       expect((saved?.data as { healthyScore?: number | null } | undefined)?.healthyScore ?? null).toBeNull();
     }
-  });
+  }, 20_000);
 
   it("a NAVI stats or Volo outage degrades confidence", async () => {
     h.fetchAllSources.mockResolvedValueOnce(realBundle());

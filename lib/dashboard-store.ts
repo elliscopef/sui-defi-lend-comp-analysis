@@ -8,6 +8,7 @@ import {
   type DecisionSafetyMemory,
 } from "./build-payload";
 import { fetchAllSources, type FetchBundle } from "./fetch-bundle";
+import { registryStatus, rejectEmptySources } from "./decision-sources";
 import type { FetchResult } from "./http";
 import { storeDurability } from "./db";
 import {
@@ -166,6 +167,19 @@ function markRestoredStale(payload: DashboardPayload, staleKeys: string[]): Dash
       payload.sections.macro.data = next;
       payload.sections.macro.status = "degraded";
     }
+  }
+  if (payload.sections.macro.data && stale.has("bridgeAggregators")) {
+    const macro = payload.sections.macro.data;
+    payload.sections.macro.data = {
+      ...macro,
+      bridge_aggregator_volume_7d_usd: markStale(macro.bridge_aggregator_volume_7d_usd),
+      bridge_aggregator_volume_30d_usd: markStale(macro.bridge_aggregator_volume_30d_usd),
+    };
+    payload.sections.macro.status = "degraded";
+    payload.sections.macro.warnings = [
+      ...(payload.sections.macro.warnings ?? []),
+      "Stale: bridge aggregator volume restored from persisted last-good source data",
+    ];
   }
   if (payload.sections.macro.data && (stale.has("wormhole7d") || stale.has("wormhole30d"))) {
     const macro = payload.sections.macro.data;
@@ -431,11 +445,13 @@ function liveMacroClearsG1(payload: DashboardPayload): boolean {
   return !(stable.value < -5 && bridge.value < 0);
 }
 
+let registryHealthy = false;
+
 async function saveDecisionMemory(
   payload: DashboardPayload,
   previous: DecisionSafetyMemory,
 ): Promise<boolean> {
-  const complete = decisionInputsComplete(payload);
+  const complete = decisionInputsComplete(payload) && registryHealthy;
   let guardrails = complete
     ? payload.decision_engine.guardrail_overrides
     : [
@@ -498,8 +514,9 @@ async function dropAbsentPools(
 }
 
 async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promise<DashboardPayload> {
-  const fetched = await fetchAllSources();
+  const fetched = rejectEmptySources(await fetchAllSources());
   const fetchedAt = new Date().toISOString();
+  registryHealthy = false;
   let storeStatus: "live" | "degraded" = "live";
   let working = fetched;
   let staleKeys: string[] = [];
@@ -589,42 +606,23 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
   if (merged.meta.served_from_last_good || Object.values(merged.sections).some((section) => section.status === "degraded")) {
     merged = rescoreDecisionFromPayload(merged, safety);
   }
+  const registry = registryStatus(fetched, staleKeys);
+  registryHealthy = registry.healthy && !merged.meta.served_from_last_good;
+  if (!registryHealthy) {
+    merged.decision_engine = { ...merged.decision_engine, confidence: "degraded" };
+    if (merged.overallStatus === "ok") merged.overallStatus = "partial";
+  }
   if (await saveDecisionMemory(merged, safety)) storeStatus = "degraded";
-  if ((merged.sections.protocols.data ?? []).some((row) => row.fees_30d_usd.provenance === "stale")) {
-    merged.decision_engine = { ...merged.decision_engine, confidence: "degraded" };
-  }
-  if (!fetched.naviStats.ok || !fetched.voloVaults.ok) {
-    merged.decision_engine = { ...merged.decision_engine, confidence: "degraded" };
-  }
-  if ((!fetched.voloVaults.ok || !fetched.fees.ok || !fetched.chains.ok) && safety.healthyScore === null) {
-    // These sources can fail while the scored inputs still look complete.
-    // Do not let that run become the healthy baseline.
-    decisionMemory = { ...decisionMemory, healthyScore: null, healthyPosture: null };
-    try {
-      await saveSourceLastGood("decisionSafety", decisionMemory, new Date().toISOString());
-    } catch {
-      storeStatus = "degraded";
-    }
-  }
-  if (safety.healthyScore === null) {
-    const blocked = merged.decision_engine.pillars.some((pillar) =>
-      pillar.sub_metrics.some((item) => {
-        if (item.id === "p4b") return false;
-        const provenance = item.input_value.provenance;
-        return item.input_value.value === null || provenance === "unavailable" || provenance === "stale";
-      }),
-    ) || merged.meta.served_from_last_good;
-    if (blocked) {
-      const score = merged.decision_engine.score;
-      merged.decision_engine = {
-        ...merged.decision_engine,
-        score: score !== null && score > 54.9 ? 54.9 : score,
-        posture:
-          merged.decision_engine.posture === "aggressive" || merged.decision_engine.posture === "selective_offense"
-            ? "balanced"
-            : merged.decision_engine.posture,
-      };
-    }
+  if (safety.healthyScore === null && !registryHealthy) {
+    const score = merged.decision_engine.score;
+    merged.decision_engine = {
+      ...merged.decision_engine,
+      score: score !== null && score > 54.9 ? 54.9 : score,
+      posture:
+        merged.decision_engine.posture === "aggressive" || merged.decision_engine.posture === "selective_offense"
+          ? "balanced"
+          : merged.decision_engine.posture,
+    };
   }
   if (
     (merged.sections.macro.data === null ||
