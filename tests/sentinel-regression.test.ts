@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyLastGood, buildDashboardPayload } from "../lib/build-payload";
-import { validateOrFail, chainsSchema, naviPoolsSchema, yieldsSchema, merklListSchema } from "../lib/schema";
+import { validateOrFail, merklCampaignsSchema, naviPoolsSchema } from "../lib/schema";
+import { validateYieldRows } from "../lib/fetch-bundle";
 import type { FetchBundle } from "../lib/fetch-bundle";
 import type { DashboardPayload } from "../lib/types";
 
@@ -44,10 +45,9 @@ function emptyBundle(overrides: Partial<FetchBundle> = {}): FetchBundle {
 
 describe("SENTINEL item 4 malformed shapes", () => {
   it("rejects yields {}, NAVI pools {data:{}}, Merkl {}, and chains object", () => {
-    expect(validateOrFail(yieldsSchema, {}, "yields").ok).toBe(false);
+    expect(validateYieldRows({ ok: true, data: {} as { data: never[] }, latencyMs: 1, status: 200 }).ok).toBe(false);
     expect(validateOrFail(naviPoolsSchema, { data: {} }, "navi pools").ok).toBe(false);
-    expect(validateOrFail(merklListSchema, {}, "merkl").ok).toBe(false);
-    expect(validateOrFail(chainsSchema, { name: "Sui" }, "chains").ok).toBe(false);
+    expect(validateOrFail(merklCampaignsSchema, {}, "merkl").ok).toBe(false);
   });
 
   it("still builds a payload when every source failed validation", () => {

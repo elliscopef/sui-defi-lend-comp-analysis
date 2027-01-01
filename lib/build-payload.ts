@@ -1649,6 +1649,22 @@ export function computeNaviNativeDailyIncentive(pools: PoolRow[] | null | undefi
 }
 
 /** Recompute pool-derived War Room metrics after last-good restores change pool provenance. */
+function priorDecisionInput(payload: DashboardPayload, id: string): Metric | undefined {
+  for (const pillar of payload.decision_engine?.pillars ?? []) {
+    const hit = pillar.sub_metrics.find((item) => item.id === id);
+    if (hit) return hit.input_value;
+  }
+  return undefined;
+}
+
+/** Keep a live input. Blank only when that input itself is stale. */
+function keepLiveOrBlank(current: Metric, prior: Metric | undefined, blank: Metric): Metric {
+  if (current.provenance === "stale") return { ...blank, provenance: "stale", value: null };
+  if (current.value !== null) return current;
+  if (prior && prior.provenance !== "stale" && prior.value !== null) return prior;
+  return current;
+}
+
 export function rescoreDecisionFromPayload(payload: DashboardPayload): DashboardPayload {
   const macro = payload.sections.macro.data;
   const protocols = payload.sections.protocols.data ?? [];
@@ -1662,60 +1678,122 @@ export function rescoreDecisionFromPayload(payload: DashboardPayload): Dashboard
   const utilPools = naviPools.filter((p) => ["USDC", "USDSUI", "SUI"].includes(p.asset_symbol.toUpperCase()) || p.asset_class === "btc");
   let utilS = 0;
   let utilW = 0;
+  let utilStale = false;
   for (const pool of utilPools) {
+    if (pool.utilization_pct.provenance === "stale" || pool.supplied_usd.provenance === "stale") utilStale = true;
     if (pool.utilization_pct.value === null || pool.supplied_usd.value === null) continue;
+    if (pool.utilization_pct.provenance === "stale" || pool.supplied_usd.provenance === "stale") continue;
     utilS += pool.utilization_pct.value * pool.supplied_usd.value;
     utilW += pool.supplied_usd.value;
   }
   const ratios = protocols
     .filter((row) => row.id !== "navi")
     .map((row) => row.subsidy_to_revenue_ratio)
-    .filter((metricValue) => metricValue.value !== null);
+    .filter((metricValue) => metricValue.value !== null && metricValue.provenance !== "stale");
   const maxRatio = ratios.length ? Math.max(...ratios.map((item) => item.value ?? 0)) : null;
+  const spreadStale =
+    navi?.tvl_share_pct.provenance === "stale" || navi?.revenue_share_pct.provenance === "stale";
   const spread =
+    !spreadStale &&
     navi?.revenue_share_pct.value !== null &&
     navi?.revenue_share_pct.value !== undefined &&
     navi?.tvl_share_pct.value !== null &&
     navi?.tvl_share_pct.value !== undefined
       ? navi.revenue_share_pct.value - navi.tvl_share_pct.value
       : null;
+  const asOf = payload.valuationTimestampUtc;
+  const cliff = competitor?.days_remaining ?? unavailable("days", "merkl", "No live competitor cliff");
   payload.decision_engine = scoreDecisionEngine({
-    stablecoin30dPct: macro?.stablecoin_30d_pct ?? unavailable("pct", "defillama", "Stablecoin trend unavailable"),
-    bridgeFlow7dUsd: macro?.net_bridge_flow_7d_usd ?? unavailable("usd", "wormhole", "Bridge flow unavailable"),
-    bridgeFlow30dUsd: macro?.net_bridge_flow_30d_usd ?? unavailable("usd", "wormhole", "Bridge flow unavailable"),
-    stablecoinSupplyUsd: macro?.stablecoin_supply_usd ?? unavailable("usd", "defillama", "Stablecoin supply unavailable"),
-    chainTvl30dPct: macro?.chain_tvl_30d_pct ?? unavailable("pct", "defillama", "Chain TVL trend unavailable"),
-    nearestCompetitorCliffDays: competitor?.days_remaining ?? unavailable("days", "merkl", "No live competitor cliff"),
-    competitorCampaignsConfirmedNone: payload.sections.subsidies.status === "ok" && !competitor,
-    competitorIncentiveSharePct: unavailable("pct", "derived", "Competitor incentive share recomputed from restored pools"),
-    competitorSubsidyToRevenueMax: metric(
-      maxRatio,
-      "ratio",
-      ratios.some((item) => item.provenance === "stale") ? "stale" : maxRatio === null ? "unavailable" : "estimated",
-      "derived",
-      payload.valuationTimestampUtc,
+    stablecoin30dPct: keepLiveOrBlank(
+      macro?.stablecoin_30d_pct ?? unavailable("pct", "defillama", "Stablecoin trend unavailable"),
+      priorDecisionInput(payload, "p1a"),
+      unavailable("pct", "defillama", "Stablecoin trend stale"),
     ),
-    naviCoreUtilizationPct: metric(
-      utilW > 0 ? utilS / utilW : null,
-      "pct",
-      pools.some((p) => p.provenance === "stale") ? "stale" : "estimated",
-      "derived",
-      payload.valuationTimestampUtc,
+    bridgeFlow7dUsd: keepLiveOrBlank(
+      macro?.net_bridge_flow_7d_usd ?? unavailable("usd", "wormhole", "Bridge flow unavailable"),
+      priorDecisionInput(payload, "p1b"),
+      unavailable("usd", "wormhole", "Bridge flow stale"),
+    ),
+    bridgeFlow30dUsd: keepLiveOrBlank(
+      macro?.net_bridge_flow_30d_usd ?? unavailable("usd", "wormhole", "Bridge flow unavailable"),
+      priorDecisionInput(payload, "p1b"),
+      unavailable("usd", "wormhole", "Bridge flow stale"),
+    ),
+    stablecoinSupplyUsd: keepLiveOrBlank(
+      macro?.stablecoin_supply_usd ?? unavailable("usd", "defillama", "Stablecoin supply unavailable"),
+      undefined,
+      unavailable("usd", "defillama", "Stablecoin supply stale"),
+    ),
+    chainTvl30dPct: keepLiveOrBlank(
+      macro?.chain_tvl_30d_pct ?? unavailable("pct", "defillama", "Chain TVL trend unavailable"),
+      priorDecisionInput(payload, "p1c"),
+      unavailable("pct", "defillama", "Chain TVL trend stale"),
+    ),
+    nearestCompetitorCliffDays: keepLiveOrBlank(
+      cliff,
+      priorDecisionInput(payload, "p2a"),
+      unavailable("days", "merkl", "Competitor cliff stale"),
+    ),
+    competitorCampaignsConfirmedNone: payload.sections.subsidies.status === "ok" && !competitor,
+    competitorIncentiveSharePct: keepLiveOrBlank(
+      unavailable("pct", "derived", "Competitor incentive share unavailable"),
+      priorDecisionInput(payload, "p2b"),
+      unavailable("pct", "derived", "Competitor incentive share stale"),
+    ),
+    competitorSubsidyToRevenueMax: keepLiveOrBlank(
+      metric(
+        maxRatio,
+        "ratio",
+        maxRatio === null ? "unavailable" : "estimated",
+        "derived",
+        asOf,
+      ),
+      priorDecisionInput(payload, "p2c"),
+      unavailable("ratio", "derived", "Competitor subsidy ratio stale"),
+    ),
+    naviCoreUtilizationPct: keepLiveOrBlank(
+      metric(
+        utilW > 0 ? utilS / utilW : null,
+        "pct",
+        utilStale && utilW === 0 ? "stale" : utilW > 0 ? "estimated" : "unavailable",
+        "derived",
+        asOf,
+      ),
+      priorDecisionInput(payload, "p3a"),
+      unavailable("pct", "derived", "Core utilization stale"),
     ),
     naviCoreBottleneckPools: [],
-    naviBorrows7dPct: navi?.borrows_7d_pct ?? unavailable("pct", "defillama", "NAVI borrow trend unavailable"),
-    voloCuratorTvl7dPct: unavailable("pct", "derived", "Volo/Curator flow unavailable"),
-    naviRevenueMinusTvlSharePp: metric(
-      spread,
-      "pp",
-      navi?.tvl_share_pct.provenance === "stale" || navi?.revenue_share_pct.provenance === "stale" ? "stale" : "estimated",
-      "derived",
-      payload.valuationTimestampUtc,
+    naviBorrows7dPct: keepLiveOrBlank(
+      navi?.borrows_7d_pct ?? unavailable("pct", "defillama", "NAVI borrow trend unavailable"),
+      priorDecisionInput(payload, "p3b"),
+      unavailable("pct", "defillama", "NAVI borrow trend stale"),
     ),
-    naviSubsidyToRevenue: navi?.subsidy_to_revenue_ratio ?? unavailable("ratio", "derived", "NAVI subsidy ratio unavailable"),
-    peerMedianSubsidyToRevenue: unavailable("ratio", "derived", "Peer median unavailable"),
-    naviOrganicBaseSharePct: unavailable("pct", "derived", "Organic share unavailable"),
-    asOf: payload.valuationTimestampUtc,
+    voloCuratorTvl7dPct: keepLiveOrBlank(
+      unavailable("pct", "derived", "Volo/Curator flow unavailable"),
+      undefined,
+      unavailable("pct", "derived", "Volo/Curator flow stale"),
+    ),
+    naviRevenueMinusTvlSharePp: keepLiveOrBlank(
+      metric(spread, "pp", spread === null ? "unavailable" : "estimated", "derived", asOf),
+      priorDecisionInput(payload, "p4a"),
+      unavailable("pp", "derived", "Revenue spread stale"),
+    ),
+    naviSubsidyToRevenue: keepLiveOrBlank(
+      navi?.subsidy_to_revenue_ratio ?? unavailable("ratio", "derived", "NAVI subsidy ratio unavailable"),
+      priorDecisionInput(payload, "p4b"),
+      unavailable("ratio", "derived", "NAVI subsidy ratio stale"),
+    ),
+    peerMedianSubsidyToRevenue: keepLiveOrBlank(
+      unavailable("ratio", "derived", "Peer median unavailable"),
+      undefined,
+      unavailable("ratio", "derived", "Peer median stale"),
+    ),
+    naviOrganicBaseSharePct: keepLiveOrBlank(
+      unavailable("pct", "derived", "Organic share unavailable"),
+      priorDecisionInput(payload, "p4c"),
+      unavailable("pct", "derived", "Organic share stale"),
+    ),
+    asOf,
   });
   return payload;
 }

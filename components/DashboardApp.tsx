@@ -549,12 +549,24 @@ function PulseView({
                           {hot ? " · Capture window" : cd.days <= 21 ? " · Prepare" : ""}
                         </div>
                         <div className="mt-1 text-[12px] text-[var(--ink-muted)]">
-                          TVL at risk{" "}
+                          Merkl opportunity TVL{" "}
                           {privacy
                             ? "••••"
                             : c.tvl_at_risk_usd.value === null
                               ? "—"
                               : formatUsd(c.tvl_at_risk_usd.value)}
+                          {" · "}
+                          Gross supplied{" "}
+                          {privacy
+                            ? "••••"
+                            : (() => {
+                                const pool = (payload.sections.pools.data ?? []).find(
+                                  (row) =>
+                                    row.protocol_id === c.protocol_id &&
+                                    row.asset_symbol.toUpperCase() === c.target_pool.toUpperCase(),
+                                );
+                                return pool?.supplied_usd.value == null ? "—" : formatUsd(pool.supplied_usd.value);
+                              })()}
                           {" · "}
                           Post-cliff APY{" "}
                           {cliff?.post_cliff_apy_pct == null ? "—" : `${cliff.post_cliff_apy_pct.toFixed(2)}%`}
@@ -1151,7 +1163,8 @@ function SubsidyView({
               <th scope="col">End</th>
               <th scope="col" className="num">Days left</th>
               <th scope="col" className="num">Post-cliff APY</th>
-              <th scope="col" className="num">TVL at risk</th>
+              <th scope="col" className="num">Merkl opportunity TVL</th>
+              <th scope="col" className="num">Gross supplied</th>
             </tr>
           </thead>
           <tbody>
@@ -1177,6 +1190,18 @@ function SubsidyView({
                       ? "—"
                       : formatUsd(campaign.tvl_at_risk_usd.value)}
                 </td>
+                <td className="num">
+                  {privacy
+                    ? "••••"
+                    : (() => {
+                        const pool = (payload.sections.pools.data ?? []).find(
+                          (row) =>
+                            row.protocol_id === c.protocol_id &&
+                            row.asset_symbol.toUpperCase() === c.target_pool.toUpperCase(),
+                        );
+                        return pool?.supplied_usd.value == null ? "—" : formatUsd(pool.supplied_usd.value);
+                      })()}
+                </td>
               </tr>
               );
             })}
@@ -1189,7 +1214,7 @@ function SubsidyView({
 
       <section className="card table-wrap">
         <div className="micro mb-3">Subsidy-to-revenue efficiency · protocol-level ratio uses 30d revenue ÷ 30</div>
-        <table aria-label="Subsidy-to-revenue efficiency">
+        <table aria-label="Subsidy-to-revenue efficiency" className="efficiency-table">
           <thead>
             <tr>
               <th scope="col">Protocol</th>
@@ -1200,7 +1225,8 @@ function SubsidyView({
               <th scope="col" className="num">Incentive APR</th>
               <th scope="col" className="num">Incentive share</th>
               <th scope="col" className="num">Subsidy/Revenue</th>
-              <th scope="col" className="num">TVL at risk</th>
+              <th scope="col" className="num">Merkl opportunity TVL</th>
+              <th scope="col" className="num">Gross supplied</th>
             </tr>
           </thead>
           <tbody>
@@ -1224,6 +1250,20 @@ function SubsidyView({
                 </td>
                 <td className="num">
                   <MetricValue metric={c.tvl_at_risk_usd} privacy={privacy} showPill={false} />
+                </td>
+                <td className="num">
+                  {(() => {
+                    const pool = (payload.sections.pools.data ?? []).find(
+                      (row) =>
+                        row.protocol_id === c.protocol_id &&
+                        row.asset_symbol.toUpperCase() === c.target_pool.toUpperCase(),
+                    );
+                    return pool ? (
+                      <MetricValue metric={pool.supplied_usd} privacy={privacy} showPill={false} />
+                    ) : (
+                      "—"
+                    );
+                  })()}
                 </td>
               </tr>
             ))}
@@ -1335,7 +1375,7 @@ function PoolsView({ payload, privacy }: { payload: DashboardPayload; privacy: b
                 </div>
                 <div className="mt-1 text-[12px] text-[var(--ink-muted)]">Gross supplied</div>
                 <div className="mt-2 text-[12px]">
-                  Borrowed{" "}
+                  {id === "fluid" ? "Borrowed (single-vault sample)" : "Borrowed"}{" "}
                   {borrowed === null ? "—" : privacy ? "••••" : formatUsd(borrowed)}
                 </div>
                 <div className="mt-1 text-[12px]">

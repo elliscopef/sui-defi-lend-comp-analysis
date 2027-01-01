@@ -1,0 +1,339 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const h = vi.hoisted(() => ({
+  snapshot: null as unknown,
+  fetchAllSources: vi.fn(),
+}));
+
+vi.mock("../lib/user-index/store", () => ({
+  ensureUserIndexStarted: vi.fn(),
+  getUserIndexSnapshot: () => h.snapshot,
+}));
+
+vi.mock("../lib/fetch-bundle", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/fetch-bundle")>()),
+  fetchAllSources: h.fetchAllSources,
+}));
+
+import { GET as dashboardGet } from "../app/api/dashboard/route";
+import { buildDashboardPayload, rescoreDecisionFromPayload } from "../lib/build-payload";
+import { getDashboard, resetDashboardMemory } from "../lib/dashboard-store";
+import { resetLocalDbForTests } from "../lib/db";
+import type { FetchBundle } from "../lib/fetch-bundle";
+import { resetLastGoodMemory } from "../lib/last-good-store";
+import * as lastGood from "../lib/last-good-store";
+import { validateOrFail, merklCampaignsSchema } from "../lib/schema";
+import { emptyUserIndexSnapshot } from "../lib/user-index/scan";
+import type { DashboardPayload, PoolRow } from "../lib/types";
+
+const COIN_A = "0xaaa::usdc::USDC";
+const COIN_B = "0xbbb::coin::COIN";
+const POOL_A = "suilend-usdc-native";
+const POOL_B = "suilend-usdc-bridged";
+
+function ok<T>(data: T) {
+  return { ok: true as const, data, latencyMs: 1, status: 200 };
+}
+function protocol(tvl: number, borrowed: number) {
+  return ok({ currentChainTvls: { Sui: tvl, "Sui-borrowed": borrowed } });
+}
+
+function healthyBundle(): FetchBundle {
+  return {
+    startedAt: Date.now(),
+    chains: ok([{ name: "Sui", tvl: 400_000_000 }]),
+    historicalChainTvl: ok([
+      { date: 1_700_000_000, tvl: 390_000_000 },
+      { date: 1_700_600_000, tvl: 400_000_000 },
+    ]),
+    stablecoins: ok([{ date: 1_700_600_000, totalCirculatingUSD: { peggedUSD: 500_000_000 } }]),
+    dexs: ok({ total24h: 1 }),
+    suiPrice: ok({ coins: { "coingecko:sui": { price: 1, timestamp: 1 } } }),
+    suiPct1d: ok({ coins: { "coingecko:sui": 1 } }),
+    suiPct7d: ok({ coins: { "coingecko:sui": 1 } }),
+    wormhole7d: ok({ txs: [] }),
+    wormhole30d: ok({ txs: [] }),
+    bridgeAggregators: ok({ total7d: 1 }),
+    protocols: {
+      "navi-lending": protocol(50_000_000, 30_000_000),
+      suilend: protocol(100_000_000, 40_000_000),
+      "fluid-lending": ok({
+        currentChainTvls: { Sui: 30_000_000, "Sui-borrowed": 10_000_000 },
+        chainTvls: { Sui: { tvl: [{ date: 1, totalLiquidityUSD: 30_000_000 }] } },
+      }),
+      "current-lending": protocol(20_000_000, 10_000_000),
+    },
+    fees: ok({ protocols: [] }),
+    revenue: ok({
+      protocols: [
+        { slug: "navi-lending", total30d: 400_000 },
+        { slug: "suilend", total30d: 300_000 },
+        { slug: "fluid-lending", total30d: 200_000 },
+        { slug: "current-lending", total30d: 100_000 },
+      ],
+    }),
+    yields: ok({
+      data: [
+        {
+          pool: POOL_A,
+          project: "suilend",
+          symbol: "USDC",
+          chain: "Sui",
+          poolMeta: null,
+          tvlUsd: 9_000_000,
+          apyBase: 2.9,
+          apyReward: 0.2,
+          apy: 3.1,
+          underlyingTokens: [COIN_A],
+        },
+        {
+          pool: POOL_B,
+          project: "suilend",
+          symbol: "USDC",
+          chain: "Sui",
+          poolMeta: null,
+          tvlUsd: 400,
+          apyBase: 1,
+          apyReward: 0,
+          apy: 1,
+          underlyingTokens: [COIN_B],
+        },
+      ],
+    }),
+    merklOpportunities: ok([]),
+    merklCampaigns: ok([]),
+    naviPools: ok({
+      data: [
+        {
+          id: 10,
+          totalSupplyAmount: "3650000000000000",
+          borrowedAmount: "1000000000000000",
+          token: { symbol: "USDC" },
+          oracle: { price: "1" },
+          supplyIncentiveApyInfo: { vaultApr: "4", boostedApr: "2", apy: "6" },
+        },
+      ],
+    }),
+    naviStats: ok({ data: { tvl: 52_000_000, userAmount: 10 } }),
+    graphqlUsers: ok({ data: {} }),
+    graphqlPools: ok({ data: { address: { dynamicFields: { nodes: [] } } } }),
+    onchainPools: ok({
+      pools: [
+        {
+          protocol_id: "suilend",
+          symbol: "USDC",
+          coin_type: COIN_A,
+          supplied_native: 10,
+          borrowed_native: 4,
+          available_native: 6,
+          decimals: 6,
+          method: "fixture A",
+        },
+        {
+          protocol_id: "suilend",
+          symbol: "wUSDC",
+          coin_type: COIN_B,
+          supplied_native: 500,
+          borrowed_native: 100,
+          available_native: 400,
+          decimals: 6,
+          method: "fixture B",
+        },
+      ],
+      errors: [],
+    }),
+    coinPrices: ok({ [COIN_A]: 1, [COIN_B]: 1 }),
+    voloVaults: ok({ data: [{ totalStakedUsd: 3_700_000 }] }),
+  };
+}
+
+function withoutPoolB(bundle: FetchBundle): FetchBundle {
+  const yields = bundle.yields.ok ? bundle.yields.data.data.filter((row) => row.pool !== POOL_B) : [];
+  const pools = bundle.onchainPools.ok
+    ? bundle.onchainPools.data.pools.filter((row) => row.coin_type !== COIN_B)
+    : [];
+  return {
+    ...bundle,
+    yields: ok({ data: yields }),
+    onchainPools: ok({ pools, errors: [] }),
+    coinPrices: ok({ [COIN_A]: 1 }),
+  };
+}
+
+function pool(payload: DashboardPayload, id: string): PoolRow | undefined {
+  return payload.sections.pools.data?.find((row) => row.pool_id === id);
+}
+
+beforeEach(async () => {
+  h.snapshot = emptyUserIndexSnapshot();
+  resetLastGoodMemory();
+  await resetLocalDbForTests();
+  resetDashboardMemory();
+  h.fetchAllSources.mockReset();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("B1 unavailable store serves fresh data", () => {
+  it("a store failure with a warm cache still serves fresh Live pools and marks storage degraded", async () => {
+    h.fetchAllSources.mockResolvedValueOnce(healthyBundle());
+    const first = (await getDashboard({})).payload;
+    expect(pool(first, POOL_A)?.supplied_usd.provenance).toBe("live");
+
+    vi.spyOn(lastGood, "loadSourceLastGood").mockRejectedValue(new Error("relation source_last_good does not exist"));
+    vi.spyOn(lastGood, "saveSourceLastGood").mockRejectedValue(new Error("relation source_last_good does not exist"));
+    vi.spyOn(lastGood, "persistSuccessfulSources").mockRejectedValue(new Error("relation source_last_good does not exist"));
+
+    h.fetchAllSources.mockResolvedValueOnce(healthyBundle());
+    const response = await dashboardGet(new Request("http://localhost/api/dashboard?refresh=1"));
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as DashboardPayload;
+    expect(body.meta.last_good_store?.status).toBe("degraded");
+    expect(pool(body, POOL_A)?.supplied_usd).toMatchObject({ value: 10, provenance: "live" });
+    expect(body.sections.pools.data?.every((row) => row.provenance !== "stale" || row.protocol_id === "navi")).toBe(true);
+  });
+
+  it("a production start without DB returns 200 with fresh data and storage degraded", async () => {
+    if (!existsSync(".next/BUILD_ID")) {
+      throw new Error("production build missing; run npm run build before this test");
+    }
+    const port = 3461;
+    const child: ChildProcess = spawn("npx", ["next", "start", "-p", String(port)], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        NODE_ENV: "production",
+        DATABASE_URL: "",
+        CURSOR_APP_ID: "",
+        VITEST: "",
+        PORT: String(port),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let output = "";
+    child.stdout?.on("data", (chunk) => {
+      output += String(chunk);
+    });
+    child.stderr?.on("data", (chunk) => {
+      output += String(chunk);
+    });
+    try {
+      const deadline = Date.now() + 60_000;
+      let ready = false;
+      while (Date.now() < deadline) {
+        try {
+          const probe = await fetch(`http://127.0.0.1:${port}/api/version`);
+          if (probe.ok || probe.status === 401) {
+            ready = true;
+            break;
+          }
+        } catch {
+          await new Promise((resolve) => setTimeout(resolve, 400));
+        }
+      }
+      if (!ready) throw new Error(`next start did not become ready: ${output.slice(-500)}`);
+      const response = await fetch(`http://127.0.0.1:${port}/api/dashboard`);
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as DashboardPayload;
+      expect(body.meta.last_good_store?.status).toBe("degraded");
+      const livePool = (body.sections.pools.data ?? []).find((row) => row.supplied_usd.provenance === "live");
+      expect(livePool).toBeTruthy();
+    } finally {
+      child.kill("SIGTERM");
+    }
+  }, 120_000);
+});
+
+describe("B2 absent pools drop after three healthy misses", () => {
+  it("restores a missing pool as Stale for two runs, drops it on the third, and resets when it reappears", async () => {
+    h.fetchAllSources.mockResolvedValueOnce(healthyBundle());
+    const first = (await getDashboard({})).payload;
+    expect(pool(first, POOL_B)?.supplied_usd.provenance).toBe("live");
+
+    for (const run of [1, 2]) {
+      resetDashboardMemory();
+      h.fetchAllSources.mockResolvedValueOnce(withoutPoolB(healthyBundle()));
+      const payload = (await getDashboard({})).payload;
+      const restored = pool(payload, POOL_B);
+      expect(restored, `run ${run} should restore the missing pool`).toBeTruthy();
+      expect(restored?.provenance).toBe("stale");
+    }
+
+    resetDashboardMemory();
+    h.fetchAllSources.mockResolvedValueOnce(withoutPoolB(healthyBundle()));
+    const dropped = (await getDashboard({})).payload;
+    expect(pool(dropped, POOL_B)).toBeUndefined();
+    expect(pool(dropped, POOL_A)?.supplied_usd.provenance).toBe("live");
+
+    resetDashboardMemory();
+    h.fetchAllSources.mockResolvedValueOnce(healthyBundle());
+    const reappeared = (await getDashboard({})).payload;
+    expect(pool(reappeared, POOL_B)?.supplied_usd.provenance).toBe("live");
+
+    resetDashboardMemory();
+    h.fetchAllSources.mockResolvedValueOnce(withoutPoolB(healthyBundle()));
+    const afterReset = (await getDashboard({})).payload;
+    expect(pool(afterReset, POOL_B)?.provenance).toBe("stale");
+  });
+});
+
+describe("round 6 source and decision fixes", () => {
+  it("keeps a Merkl campaign whose timestamp is missing or a string", () => {
+    expect(
+      validateOrFail(
+        merklCampaignsSchema,
+        [{ campaignId: "missing-ts", amount: "1" }],
+        "merkl",
+      ).ok,
+    ).toBe(true);
+    expect(
+      validateOrFail(
+        merklCampaignsSchema,
+        [{ campaignId: "string-ts", amount: "1", startTimestamp: "1700000000", endTimestamp: "1700003600" }],
+        "merkl",
+      ).ok,
+    ).toBe(true);
+    const bundle = healthyBundle();
+    bundle.merklCampaigns = ok([
+      { campaignId: "missing-ts", amount: "1" },
+      { campaignId: "string-ts", amount: "1", startTimestamp: "1700000000", endTimestamp: "1700003600" },
+    ] as never);
+    const payload = buildDashboardPayload(bundle, "manual");
+    expect(payload.sections.subsidies.data?.map((row) => row.status)).toEqual(["unknown", "unknown"]);
+  });
+
+  it("blanks only stale decision inputs when rescoring", () => {
+    const payload = buildDashboardPayload(healthyBundle(), "manual");
+    const liveStable = payload.decision_engine.pillars[0].sub_metrics.find((item) => item.id === "p1a")?.input_value;
+    expect(liveStable?.value).not.toBeNull();
+    if (payload.sections.macro.data) {
+      payload.sections.macro.data = {
+        ...payload.sections.macro.data,
+        chain_tvl_30d_pct: {
+          ...payload.sections.macro.data.chain_tvl_30d_pct,
+          provenance: "stale",
+        },
+      };
+    }
+    const rescored = rescoreDecisionFromPayload(payload);
+    const stable = rescored.decision_engine.pillars[0].sub_metrics.find((item) => item.id === "p1a")?.input_value;
+    const chain = rescored.decision_engine.pillars[0].sub_metrics.find((item) => item.id === "p1c")?.input_value;
+    expect(stable?.value).toBe(liveStable?.value);
+    expect(stable?.provenance).not.toBe("stale");
+    expect(chain?.value).toBeNull();
+    expect(chain?.provenance).toBe("stale");
+  });
+
+  it("sets decision confidence to degraded when the refresh throws and last-good is served", async () => {
+    h.fetchAllSources.mockResolvedValueOnce(healthyBundle());
+    await getDashboard({});
+    h.fetchAllSources.mockRejectedValueOnce(new Error("upstream exploded"));
+    const fallback = (await getDashboard({ refresh: true })).payload;
+    expect(fallback.meta.served_from_last_good).toBe(true);
+    expect(fallback.decision_engine.confidence).toBe("degraded");
+  });
+});
