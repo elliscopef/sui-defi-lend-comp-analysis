@@ -235,6 +235,32 @@ function quality(p: Provenance): number {
   return 0;
 }
 
+/** Stale values are excluded from scoring. They are never treated as estimated. */
+function liveValue(input: Metric): number | null {
+  if (input.provenance === "stale" || input.provenance === "unavailable") return null;
+  return input.value;
+}
+
+function anyInputStale(inputs: DecisionInputs): boolean {
+  return [
+    inputs.stablecoin30dPct,
+    inputs.bridgeFlow7dUsd,
+    inputs.bridgeFlow30dUsd,
+    inputs.stablecoinSupplyUsd,
+    inputs.chainTvl30dPct,
+    inputs.nearestCompetitorCliffDays,
+    inputs.competitorIncentiveSharePct,
+    inputs.competitorSubsidyToRevenueMax,
+    inputs.naviCoreUtilizationPct,
+    inputs.naviBorrows7dPct,
+    inputs.voloCuratorTvl7dPct,
+    inputs.naviRevenueMinusTvlSharePp,
+    inputs.naviSubsidyToRevenue,
+    inputs.peerMedianSubsidyToRevenue,
+    inputs.naviOrganicBaseSharePct,
+  ].some((input) => input.provenance === "stale");
+}
+
 function sub(
   id: string,
   name: string,
@@ -284,17 +310,25 @@ function combinePillar(
 }
 
 export function scoreDecisionEngine(inputs: DecisionInputs): DecisionEngine {
-  const p1a = scoreP1a(inputs.stablecoin30dPct.value);
-  const p1b7 = scoreBridgeWindow(
-    inputs.bridgeFlow7dUsd.value,
-    inputs.stablecoinSupplyUsd.value,
-    "7d",
-  );
-  const p1b30 = scoreBridgeWindow(
-    inputs.bridgeFlow30dUsd.value,
-    inputs.stablecoinSupplyUsd.value,
-    "30d",
-  );
+  const stablecoin30dPct = liveValue(inputs.stablecoin30dPct);
+  const bridgeFlow7dUsd = liveValue(inputs.bridgeFlow7dUsd);
+  const bridgeFlow30dUsd = liveValue(inputs.bridgeFlow30dUsd);
+  const stablecoinSupplyUsd = liveValue(inputs.stablecoinSupplyUsd);
+  const chainTvl30dPct = liveValue(inputs.chainTvl30dPct);
+  const nearestCompetitorCliffDays = liveValue(inputs.nearestCompetitorCliffDays);
+  const competitorIncentiveSharePct = liveValue(inputs.competitorIncentiveSharePct);
+  const competitorSubsidyToRevenueMax = liveValue(inputs.competitorSubsidyToRevenueMax);
+  const naviCoreUtilizationPct = liveValue(inputs.naviCoreUtilizationPct);
+  const naviBorrows7dPct = liveValue(inputs.naviBorrows7dPct);
+  const voloCuratorTvl7dPct = liveValue(inputs.voloCuratorTvl7dPct);
+  const naviRevenueMinusTvlSharePp = liveValue(inputs.naviRevenueMinusTvlSharePp);
+  const naviSubsidyToRevenue = liveValue(inputs.naviSubsidyToRevenue);
+  const peerMedianSubsidyToRevenue = liveValue(inputs.peerMedianSubsidyToRevenue);
+  const naviOrganicBaseSharePct = liveValue(inputs.naviOrganicBaseSharePct);
+
+  const p1a = scoreP1a(stablecoin30dPct);
+  const p1b7 = scoreBridgeWindow(bridgeFlow7dUsd, stablecoinSupplyUsd, "7d");
+  const p1b30 = scoreBridgeWindow(bridgeFlow30dUsd, stablecoinSupplyUsd, "30d");
   let p1bPoints: number | null = null;
   let p1bAvailable = false;
   if (p1b7.available && p1b30.available) {
@@ -307,13 +341,13 @@ export function scoreDecisionEngine(inputs: DecisionInputs): DecisionEngine {
     p1bPoints = ((p1b30.points ?? 0) / 5) * 9;
     p1bAvailable = true;
   }
-  const p1c = scoreP1c(inputs.chainTvl30dPct.value);
+  const p1c = scoreP1c(chainTvl30dPct);
   const p1bMetric =
-    inputs.bridgeFlow7dUsd.value !== null || inputs.bridgeFlow30dUsd.value !== null
+    bridgeFlow7dUsd !== null || bridgeFlow30dUsd !== null
       ? metric(
-          inputs.bridgeFlow7dUsd.value ?? inputs.bridgeFlow30dUsd.value,
+          bridgeFlow7dUsd ?? bridgeFlow30dUsd,
           "usd",
-          inputs.bridgeFlow7dUsd.provenance === "unavailable"
+          inputs.bridgeFlow7dUsd.provenance === "unavailable" || inputs.bridgeFlow7dUsd.provenance === "stale"
             ? inputs.bridgeFlow30dUsd.provenance
             : inputs.bridgeFlow7dUsd.provenance,
           "wormhole",
@@ -323,14 +357,16 @@ export function scoreDecisionEngine(inputs: DecisionInputs): DecisionEngine {
       : unavailable("usd", "wormhole", "Bridge flow unavailable", inputs.asOf);
 
   const p2a = scoreP2a(
-    inputs.nearestCompetitorCliffDays.value,
-    inputs.competitorCampaignsConfirmedNone,
+    nearestCompetitorCliffDays,
+    inputs.competitorCampaignsConfirmedNone && nearestCompetitorCliffDays === null
+      ? inputs.nearestCompetitorCliffDays.provenance !== "stale"
+      : inputs.competitorCampaignsConfirmedNone,
   );
-  const p2b = scoreP2b(inputs.competitorIncentiveSharePct.value);
-  const p2c = scoreP2c(inputs.competitorSubsidyToRevenueMax.value);
-  const p3a = scoreP3a(inputs.naviCoreUtilizationPct.value);
-  const p3bBorrow = scoreBorrowTrend(inputs.naviBorrows7dPct.value);
-  const p3bFlow = scoreVoloCuratorFlow(inputs.voloCuratorTvl7dPct.value);
+  const p2b = scoreP2b(competitorIncentiveSharePct);
+  const p2c = scoreP2c(competitorSubsidyToRevenueMax);
+  const p3a = scoreP3a(naviCoreUtilizationPct);
+  const p3bBorrow = scoreBorrowTrend(naviBorrows7dPct);
+  const p3bFlow = scoreVoloCuratorFlow(voloCuratorTvl7dPct);
   let p3bPoints: number | null = null;
   let p3bAvailable = false;
   if (p3bBorrow.available && p3bFlow.available) {
@@ -344,24 +380,27 @@ export function scoreDecisionEngine(inputs: DecisionInputs): DecisionEngine {
     p3bAvailable = true;
   }
   const naviSubsidyZero =
-    inputs.naviSubsidyToRevenue.value === 0 ||
-    (inputs.naviSubsidyToRevenue.value === null &&
+    naviSubsidyToRevenue === 0 ||
+    (naviSubsidyToRevenue === null &&
+      inputs.naviSubsidyToRevenue.provenance !== "stale" &&
       inputs.naviSubsidyToRevenue.reason?.includes("confirmed zero") === true);
-  const p4a = scoreP4a(inputs.naviRevenueMinusTvlSharePp.value);
+  const p4a = scoreP4a(naviRevenueMinusTvlSharePp);
   const p4b = scoreP4b(
-    inputs.naviSubsidyToRevenue.value,
-    inputs.peerMedianSubsidyToRevenue.value,
+    naviSubsidyToRevenue,
+    peerMedianSubsidyToRevenue,
     Boolean(
-      inputs.naviSubsidyToRevenue.value === 0 &&
+      naviSubsidyToRevenue === 0 &&
         inputs.naviSubsidyToRevenue.provenance !== "unavailable",
-    ) || naviSubsidyZero && inputs.naviSubsidyToRevenue.value === 0,
+    ) || naviSubsidyZero && naviSubsidyToRevenue === 0,
   );
-  const p4c = scoreP4c(inputs.naviOrganicBaseSharePct.value);
+  const p4c = scoreP4c(naviOrganicBaseSharePct);
 
   const p3bMetric =
-    inputs.naviBorrows7dPct.value !== null
+    naviBorrows7dPct !== null
       ? inputs.naviBorrows7dPct
-      : inputs.voloCuratorTvl7dPct;
+      : inputs.voloCuratorTvl7dPct.provenance === "stale"
+        ? inputs.naviBorrows7dPct
+        : inputs.voloCuratorTvl7dPct;
 
   const pillars: PillarScore[] = [
     combinePillar("p1", "Sui Macro Liquidity Regime", 25, [
@@ -472,13 +511,14 @@ export function scoreDecisionEngine(inputs: DecisionInputs): DecisionEngine {
   if (coverage >= 85 && !anyPillarUnavailable) confidence = "high";
   else if (coverage >= 65 && !anyPillarUnavailable) confidence = "medium";
   else confidence = "degraded";
+  if (anyInputStale(inputs)) confidence = "degraded";
 
   const guardrail_overrides: DecisionEngine["guardrail_overrides"] = [];
   if (
-    inputs.stablecoin30dPct.value !== null &&
-    inputs.stablecoin30dPct.value < -5 &&
-    inputs.bridgeFlow30dUsd.value !== null &&
-    inputs.bridgeFlow30dUsd.value < 0 &&
+    stablecoin30dPct !== null &&
+    stablecoin30dPct < -5 &&
+    bridgeFlow30dUsd !== null &&
+    bridgeFlow30dUsd < 0 &&
     (posture === "aggressive" || posture === "selective_offense")
   ) {
     posture = "balanced";
@@ -554,8 +594,8 @@ export function scoreDecisionEngine(inputs: DecisionInputs): DecisionEngine {
     });
   }
   if (
-    inputs.nearestCompetitorCliffDays.value !== null &&
-    inputs.nearestCompetitorCliffDays.value <= 14 &&
+    nearestCompetitorCliffDays !== null &&
+    nearestCompetitorCliffDays <= 14 &&
     (posture === "balanced" ||
       posture === "selective_offense" ||
       posture === "aggressive")
@@ -596,7 +636,7 @@ function buildActions(
   inputs: DecisionInputs,
   tentative: boolean,
 ): DecisionEngine["recommended_actions"] {
-  const cliffDays = inputs.nearestCompetitorCliffDays.value;
+  const cliffDays = liveValue(inputs.nearestCompetitorCliffDays);
   const bottleneck = inputs.naviCoreBottleneckPools[0];
   const prefix = tentative ? "Tentative: " : "";
   const cliffText =

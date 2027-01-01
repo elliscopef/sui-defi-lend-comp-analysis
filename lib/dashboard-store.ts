@@ -5,6 +5,7 @@ import {
   markStale,
   refreshPoolDerivedMetrics,
   rescoreDecisionFromPayload,
+  type DecisionSafetyMemory,
 } from "./build-payload";
 import { fetchAllSources, type FetchBundle } from "./fetch-bundle";
 import type { FetchResult } from "./http";
@@ -65,6 +66,7 @@ export function resetDashboardMemory(): void {
   inflight = null;
   lastManualAt = 0;
   memoryAbsence = {};
+  decisionMemory = { healthyScore: null, healthyPosture: null, guardrails: [] };
 }
 
 function sourceEntries(bundle: FetchBundle): Array<[string, FetchResult<unknown>]> {
@@ -315,6 +317,49 @@ async function pull(trigger: "manual" | "auto" | "initial"): Promise<DashboardPa
 
 const POOL_ABSENCE_RUNS = 3;
 let memoryAbsence: Record<string, number> = {};
+let decisionMemory: DecisionSafetyMemory = { healthyScore: null, healthyPosture: null, guardrails: [] };
+
+async function loadDecisionMemory(): Promise<DecisionSafetyMemory> {
+  try {
+    const saved = await loadSourceLastGood("decisionSafety");
+    if (saved?.data && typeof saved.data === "object") {
+      const data = saved.data as DecisionSafetyMemory;
+      decisionMemory = {
+        healthyScore: typeof data.healthyScore === "number" ? data.healthyScore : null,
+        healthyPosture: data.healthyPosture ?? null,
+        guardrails: Array.isArray(data.guardrails) ? data.guardrails : [],
+      };
+    }
+  } catch {
+    // Keep the in-memory snapshot when the store is unavailable.
+  }
+  return decisionMemory;
+}
+
+async function saveDecisionMemory(payload: DashboardPayload, previous: DecisionSafetyMemory): Promise<void> {
+  const stale = payload.decision_engine.pillars.some((pillar) =>
+    pillar.sub_metrics.some((item) => item.input_value.provenance === "stale"),
+  );
+  const guardrails = stale
+    ? [
+        ...payload.decision_engine.guardrail_overrides,
+        ...previous.guardrails.filter(
+          (held) => !payload.decision_engine.guardrail_overrides.some((item) => item.id === held.id),
+        ),
+      ]
+    : payload.decision_engine.guardrail_overrides;
+  const next: DecisionSafetyMemory = {
+    healthyScore: stale ? previous.healthyScore : payload.decision_engine.score,
+    healthyPosture: stale ? previous.healthyPosture : payload.decision_engine.posture,
+    guardrails,
+  };
+  decisionMemory = next;
+  try {
+    await saveSourceLastGood("decisionSafety", next, new Date().toISOString());
+  } catch {
+    // Memory still holds the guardrail until the store recovers.
+  }
+}
 
 async function dropAbsentPools(
   merged: DashboardPayload,
@@ -438,9 +483,11 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
     storeStatus = "degraded";
   }
   merged = refreshPoolDerivedMetrics(merged);
+  const safety = await loadDecisionMemory();
   if (merged.meta.served_from_last_good || Object.values(merged.sections).some((section) => section.status === "degraded")) {
-    merged = rescoreDecisionFromPayload(merged);
+    merged = rescoreDecisionFromPayload(merged, safety);
   }
+  await saveDecisionMemory(merged, safety);
   merged = attachStoreHealth(merged, storeStatus, fetchedAt);
   cache = { payload: merged, storedAt: Date.now() };
   return merged;

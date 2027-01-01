@@ -199,11 +199,13 @@ describe("B1 unavailable store serves fresh data", () => {
 
   it("a production start without DB returns 200 with fresh data and storage degraded", async () => {
     if (!existsSync(".next/BUILD_ID")) {
-      throw new Error("production build missing; run npm run build before this test");
+      const { execFileSync } = await import("node:child_process");
+      execFileSync("npm", ["run", "build"], { cwd: process.cwd(), stdio: "inherit", timeout: 180_000 });
     }
     const port = 3461;
     const child: ChildProcess = spawn("npx", ["next", "start", "-p", String(port)], {
       cwd: process.cwd(),
+      detached: true,
       env: {
         ...process.env,
         NODE_ENV: "production",
@@ -243,9 +245,66 @@ describe("B1 unavailable store serves fresh data", () => {
       const livePool = (body.sections.pools.data ?? []).find((row) => row.supplied_usd.provenance === "live");
       expect(livePool).toBeTruthy();
     } finally {
-      child.kill("SIGTERM");
+      if (child.pid) {
+        try {
+          process.kill(-child.pid, "SIGTERM");
+        } catch {
+          child.kill("SIGTERM");
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const { readdirSync, readlinkSync, readFileSync } = await import("node:fs");
+      const hexPort = port.toString(16).toUpperCase().padStart(4, "0");
+      const inodes = new Set<string>();
+      for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+        let text = "";
+        try {
+          text = readFileSync(table, "utf8");
+        } catch {
+          continue;
+        }
+        for (const line of text.split("\n").slice(1)) {
+          const parts = line.trim().split(/\s+/);
+          if (parts[1]?.endsWith(`:${hexPort}`) && parts[3] === "0A") inodes.add(parts[9]);
+        }
+      }
+      for (const pid of readdirSync("/proc")) {
+        if (!/^\d+$/.test(pid)) continue;
+        let fds: string[] = [];
+        try {
+          fds = readdirSync(`/proc/${pid}/fd`);
+        } catch {
+          continue;
+        }
+        for (const fd of fds) {
+          let target = "";
+          try {
+            target = readlinkSync(`/proc/${pid}/fd/${fd}`);
+          } catch {
+            continue;
+          }
+          const inode = /^socket:\[(\d+)\]$/.exec(target)?.[1];
+          if (inode && inodes.has(inode)) {
+            try {
+              process.kill(Number(pid), "SIGTERM");
+            } catch {
+              // Process already exited.
+            }
+          }
+        }
+      }
+      await expect
+        .poll(async () => {
+          try {
+            await fetch(`http://127.0.0.1:${port}/api/version`);
+            return "open";
+          } catch {
+            return "closed";
+          }
+        }, { timeout: 5_000 })
+        .toBe("closed");
     }
-  }, 120_000);
+  }, 240_000);
 });
 
 describe("B2 absent pools drop after three healthy misses", () => {
@@ -324,8 +383,8 @@ describe("round 6 source and decision fixes", () => {
     const chain = rescored.decision_engine.pillars[0].sub_metrics.find((item) => item.id === "p1c")?.input_value;
     expect(stable?.value).toBe(liveStable?.value);
     expect(stable?.provenance).not.toBe("stale");
-    expect(chain?.value).toBeNull();
     expect(chain?.provenance).toBe("stale");
+    expect(rescored.decision_engine.confidence).toBe("degraded");
   });
 
   it("sets decision confidence to degraded when the refresh throws and last-good is served", async () => {
