@@ -33,6 +33,7 @@ import { scaleNaviAmount } from "./integrity";
 import { confirmFluidMerklCampaign, postCliffApyEstimate } from "./war-room";
 import { lookupPoolUsers } from "./user-index/scan";
 import { getUserIndexSnapshot } from "./user-index/store";
+import { parseFiniteNumber, parseNonNegativeNumber } from "./finite";
 import { normalizeCoinType, poolKeyForSymbol } from "./user-index/symbols";
 import type { IndexedProtocolId, ScanCoverage, UserIndexSnapshot } from "./user-index/types";
 
@@ -118,12 +119,15 @@ function stableDelta(
 ): { latest: number | null; prev: number | null; pct: number | null; usd: number | null } {
   if (!series.length) return { latest: null, prev: null, pct: null, usd: null };
   const latestVal = series[series.length - 1]?.totalCirculatingUSD?.peggedUSD ?? null;
-  const latestDate = Number(series[series.length - 1]?.date);
+  const latestDate = parseFiniteNumber(series[series.length - 1]?.date);
+  if (latestDate === null) return { latest: null, prev: null, pct: null, usd: null };
   const target = latestDate - days * 86400;
   let best = series[0];
   let bestDiff = Infinity;
   for (const p of series) {
-    const d = Math.abs(Number(p.date) - target);
+    const date = parseFiniteNumber(p.date);
+    if (date === null) continue;
+    const d = Math.abs(date - target);
     if (d < bestDiff) {
       best = p;
       bestDiff = d;
@@ -146,8 +150,8 @@ function seriesPoints<T extends { date: string | number }>(
   const out: Array<{ date: number; value: number }> = [];
   for (const row of rows) {
     const value = pick(row);
-    const date = Number(row.date);
-    if (typeof value === "number" && Number.isFinite(value) && Number.isFinite(date)) out.push({ date, value });
+    const date = parseFiniteNumber(row.date);
+    if (typeof value === "number" && Number.isFinite(value) && date !== null) out.push({ date, value });
   }
   return out;
 }
@@ -227,12 +231,15 @@ export function buildDashboardPayload(
   const bridgedLatest = stables.at(-1)?.totalBridgedToUSD?.peggedUSD ?? null;
   const bridgedPrev = (() => {
     if (!stables.length) return null;
-    const latestDate = Number(stables[stables.length - 1].date);
+    const latestDate = parseFiniteNumber(stables[stables.length - 1].date);
+    if (latestDate === null) return null;
     const target = latestDate - 30 * 86400;
     let best = stables[0];
     let bestDiff = Infinity;
     for (const p of stables) {
-      const d = Math.abs(Number(p.date) - target);
+      const date = parseFiniteNumber(p.date);
+      if (date === null) continue;
+      const d = Math.abs(date - target);
       if (d < bestDiff) {
         best = p;
         bestDiff = d;
@@ -421,11 +428,11 @@ export function buildDashboardPayload(
       const protocol_id = merklProtocolId(opp?.protocol?.id ?? camp.type);
       const decimals =
         camp.params?.decimalsRewardToken ?? camp.rewardToken?.decimals ?? 9;
-      const budget = Number(camp.amount) / 10 ** decimals;
+      const budgetAmount = parseFiniteNumber(camp.amount);
+      const budget = budgetAmount === null ? Number.NaN : budgetAmount / 10 ** decimals;
       const breakdown = opp?.rewardsRecord?.breakdowns?.[0];
-      const dailySui = breakdown?.amount
-        ? Number(breakdown.amount) / 10 ** (breakdown.token?.decimals ?? 9)
-        : null;
+      const breakdownAmount = parseFiniteNumber(breakdown?.amount);
+      const dailySui = breakdownAmount === null ? null : breakdownAmount / 10 ** (breakdown?.token?.decimals ?? 9);
       const dailyUsd =
         typeof opp?.dailyRewards === "number"
           ? opp.dailyRewards
@@ -510,8 +517,8 @@ export function buildDashboardPayload(
       const json = node.value?.json;
       if (json?.id === undefined) continue;
       naviPoolUsers[String(json.id)] = {
-        depositors: Number(json.supply_balance?.user_state?.size ?? NaN),
-        borrowers: Number(json.borrow_balance?.user_state?.size ?? NaN),
+        depositors: parseNonNegativeNumber(json.supply_balance?.user_state?.size) ?? Number.NaN,
+        borrowers: parseNonNegativeNumber(json.borrow_balance?.user_state?.size) ?? Number.NaN,
       };
     }
   } else {
@@ -523,15 +530,13 @@ export function buildDashboardPayload(
     ? bundle.naviStats.data.data?.interactionUserAmount ?? null
     : null;
   const naviCumulative = bundle.graphqlUsers.ok
-    ? Number(
-        bundle.graphqlUsers.data.data?.naviStorage?.asMoveObject?.contents?.json?.user_info
-          ?.size ?? NaN,
+    ? parseNonNegativeNumber(
+        bundle.graphqlUsers.data.data?.naviStorage?.asMoveObject?.contents?.json?.user_info?.size,
       )
     : null;
   const suilendObl = bundle.graphqlUsers.ok
-    ? Number(
-        bundle.graphqlUsers.data.data?.suilendMarket?.asMoveObject?.contents?.json?.obligations
-          ?.size ?? NaN,
+    ? parseNonNegativeNumber(
+        bundle.graphqlUsers.data.data?.suilendMarket?.asMoveObject?.contents?.json?.obligations?.size,
       )
     : null;
 
@@ -617,16 +622,16 @@ export function buildDashboardPayload(
       // A reported 0% vault APR is a real value, not a missing one.
       const base = finiteOrNull(pool.supplyIncentiveApyInfo?.vaultApr);
       const staking = pool.supplyIncentiveApyInfo?.stakingYieldApy
-        ? Number(pool.supplyIncentiveApyInfo.stakingYieldApy)
+        ? (parseFiniteNumber(pool.supplyIncentiveApyInfo.stakingYieldApy) ?? Number.NaN)
         : 0;
       const incentiveRaw = pool.supplyIncentiveApyInfo?.boostedApr;
       const incentive =
         incentiveRaw === undefined || incentiveRaw === null || incentiveRaw === ""
           ? null
-          : Number(incentiveRaw);
+          : (parseFiniteNumber(incentiveRaw) ?? Number.NaN);
       const reportedTotal = finiteOrNull(pool.supplyIncentiveApyInfo?.apy);
       const reportedUnderlying = pool.supplyIncentiveApyInfo?.underlyingApy
-        ? Number(pool.supplyIncentiveApyInfo.underlyingApy)
+        ? parseFiniteNumber(pool.supplyIncentiveApyInfo.underlyingApy)
         : null;
       const baseLending = base === null ? null : base + (Number.isFinite(staking) ? staking : 0);
       const underlying =

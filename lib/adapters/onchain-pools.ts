@@ -250,6 +250,11 @@ export async function fetchOnchainPoolLiquidity(): Promise<{
   ];
   const groups = await Promise.all(tasks);
   for (const group of groups) pools.push(...group);
+  for (const protocol of ["suilend", "current", "fluid"] as const) {
+    if (!pools.some((pool) => pool.protocol_id === protocol)) {
+      errors.push(`${protocol} reserves empty or malformed`);
+    }
+  }
   return { pools, errors };
 }
 

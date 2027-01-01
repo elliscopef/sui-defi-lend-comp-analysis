@@ -388,10 +388,13 @@ export async function fetchAllSources(): Promise<FetchBundle> {
       (async () => {
         const started = Date.now();
         const data = await fetchOnchainPoolLiquidity();
-        if (!data.pools.length) {
+        const missingProtocol = (["suilend", "current", "fluid"] as const).find(
+          (protocol) => !data.pools.some((pool) => pool.protocol_id === protocol),
+        );
+        if (!data.pools.length || missingProtocol) {
           return {
             ok: false as const,
-            error: data.errors.join("; ") || "All on-chain reserve reads failed",
+            error: data.errors.join("; ") || (missingProtocol ? `${missingProtocol} reserves empty or malformed` : "All on-chain reserve reads failed"),
             latencyMs: Date.now() - started,
             status: 200,
           };

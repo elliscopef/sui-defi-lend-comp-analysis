@@ -8,7 +8,8 @@ export const NAVI_AMOUNT_SCALE = 1e9;
 
 export function toFiniteNumber(raw: string | number | null | undefined): number | null {
   if (raw === null || raw === undefined || raw === "") return null;
-  const n = typeof raw === "number" ? raw : Number(raw);
+  if (typeof raw === "string" && raw.trim() === "") return null;
+  const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
   return Number.isFinite(n) ? n : null;
 }
 

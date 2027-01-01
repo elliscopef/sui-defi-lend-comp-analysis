@@ -8,7 +8,7 @@ export function metric(
   asOf: string | null,
   extra?: { method?: string; reason?: string },
 ): Metric {
-  if (value === null || Number.isNaN(value)) {
+  if (value === null || !Number.isFinite(value)) {
     return {
       value: null,
       unit,
@@ -84,7 +84,7 @@ export function displayMetricValue(
   value: number | null,
   format: (n: number) => string,
 ): { text: string; unavailable: boolean } {
-  if (value === null || Number.isNaN(value)) {
+  if (value === null || !Number.isFinite(value)) {
     return { text: "—", unavailable: true };
   }
   return { text: format(value), unavailable: false };

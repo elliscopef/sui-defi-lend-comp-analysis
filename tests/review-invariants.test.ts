@@ -134,6 +134,30 @@ function healthyBundle(): FetchBundle {
           apy: 1,
           underlyingTokens: [COIN_B],
         },
+        {
+          pool: "fluid-usdc",
+          project: "fluid-lending",
+          symbol: "USDC",
+          chain: "Sui",
+          poolMeta: null,
+          tvlUsd: 1_000_000,
+          apyBase: 1,
+          apyReward: 0,
+          apy: 1,
+          underlyingTokens: [COIN_A],
+        },
+        {
+          pool: "current-usdc",
+          project: "current",
+          symbol: "USDC",
+          chain: "Sui",
+          poolMeta: "MainMarket",
+          tvlUsd: 1_000_000,
+          apyBase: 1,
+          apyReward: 0,
+          apy: 1,
+          underlyingTokens: [COIN_A],
+        },
       ],
     }),
     merklOpportunities: ok([]),
@@ -183,10 +207,30 @@ function healthyBundle(): FetchBundle {
           decimals: 6,
           method: "fixture B",
         },
+        {
+          protocol_id: "current",
+          symbol: "USDC",
+          coin_type: COIN_A,
+          supplied_native: 8,
+          borrowed_native: 2,
+          available_native: 6,
+          decimals: 6,
+          method: "fixture current",
+        },
+        {
+          protocol_id: "fluid",
+          symbol: "USDC",
+          coin_type: COIN_A,
+          supplied_native: 8,
+          borrowed_native: 2,
+          available_native: 6,
+          decimals: 6,
+          method: "fixture fluid",
+        },
       ],
       errors: [],
     }),
-    coinPrices: ok({ [COIN_A]: 1, [COIN_B]: 1 }),
+    coinPrices: ok({ [COIN_A]: 1, [COIN_B]: 1, "0x2::sui::SUI": 1 }),
     voloVaults: ok({ data: [{ totalStakedUsd: 3_700_000 }] }),
   };
 }
@@ -275,12 +319,12 @@ describe("R1/R2 price persistence and per-coin stale marking", () => {
     const first = (await getDashboard({})).payload;
     expect(pool(first, POOL_A).supplied_usd).toMatchObject({ value: 10, provenance: "live" });
     expect(pool(first, POOL_B).supplied_usd).toMatchObject({ value: 500, provenance: "live" });
-    expect((await loadSourceLastGood("coinPrices"))?.data).toEqual({ [COIN_A]: 1, [COIN_B]: 1 });
+    expect((await loadSourceLastGood("coinPrices"))?.data).toEqual({ [COIN_A]: 1, [COIN_B]: 1, "0x2::sui::SUI": 1 });
 
     // Refresh 2: the price API only returns coin A, at a new price.
     resetDashboardMemory();
     const partial = healthyBundle();
-    partial.coinPrices = ok({ [COIN_A]: 1.1 });
+    partial.coinPrices = ok({ [COIN_A]: 1.1, "0x2::sui::SUI": 1 });
     h.fetchAllSources.mockResolvedValueOnce(partial);
     const second = (await getDashboard({})).payload;
     expect(pool(second, POOL_A).supplied_usd.provenance).toBe("live");
@@ -290,7 +334,7 @@ describe("R1/R2 price persistence and per-coin stale marking", () => {
     expect(second.meta.served_from_last_good).toBe(true);
     // Fresh coin A was saved even though the response was partial.
     resetLastGoodMemory();
-    expect((await loadSourceLastGood("coinPrices"))?.data).toEqual({ [COIN_A]: 1.1, [COIN_B]: 1 });
+    expect((await loadSourceLastGood("coinPrices"))?.data).toEqual({ [COIN_A]: 1.1, [COIN_B]: 1, "0x2::sui::SUI": 1 });
 
     // Refresh 3: the price API fails outright. Both rows keep their last-good USD, marked stale.
     resetDashboardMemory();
@@ -302,13 +346,13 @@ describe("R1/R2 price persistence and per-coin stale marking", () => {
     expect(pool(third, POOL_A).supplied_usd.value).toBeCloseTo(11);
     expect(pool(third, POOL_B).supplied_usd).toMatchObject({ value: 500, provenance: "stale" });
     expect(pool(third, "navi-10").supplied_usd.provenance).toBe("live");
-    expect((await loadSourceLastGood("coinPrices"))?.data).toEqual({ [COIN_A]: 1.1, [COIN_B]: 1 });
+    expect((await loadSourceLastGood("coinPrices"))?.data).toEqual({ [COIN_A]: 1.1, [COIN_B]: 1, "0x2::sui::SUI": 1 });
   }, 20000);
 
   it("a retained price for a coin no pool uses does not mark the dashboard stale", async () => {
     await saveSourceLastGood(
       "coinPrices",
-      { [COIN_A]: 1, [COIN_B]: 1, "0xdead::old::OLD": 9 },
+      { [COIN_A]: 1, [COIN_B]: 1, "0x2::sui::SUI": 1, "0xdead::old::OLD": 9 },
       "2026-12-31T00:00:00.000Z",
     );
     h.fetchAllSources.mockResolvedValueOnce(healthyBundle());
@@ -322,6 +366,7 @@ describe("R1/R2 price persistence and per-coin stale marking", () => {
     expect((await loadSourceLastGood("coinPrices"))?.data).toEqual({
       [COIN_A]: 1,
       [COIN_B]: 1,
+      "0x2::sui::SUI": 1,
       "0xdead::old::OLD": 9,
     });
   });

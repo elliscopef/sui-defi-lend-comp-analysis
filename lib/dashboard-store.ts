@@ -9,6 +9,7 @@ import {
 } from "./build-payload";
 import { fetchAllSources, type FetchBundle } from "./fetch-bundle";
 import { registryStatus, rejectEmptySources } from "./decision-sources";
+import { parseFiniteNumber } from "./finite";
 import type { FetchResult } from "./http";
 import { storeDurability } from "./db";
 import {
@@ -421,17 +422,39 @@ function decisionInputsComplete(payload: DashboardPayload): boolean {
       if (item.input_value.value === null || provenance === "unavailable") {
         return ALLOW_MISSING_DECISION_INPUTS.has(item.id);
       }
+      if (!Number.isFinite(item.input_value.value)) return false;
       return provenance === "live" || provenance === "estimated";
     }),
   );
   const feesFresh = (payload.sections.protocols.data ?? []).every(
     (row) =>
-      row.fees_30d_usd.value !== null &&
+      parseFiniteNumber(row.fees_30d_usd.value) !== null &&
       row.fees_30d_usd.provenance !== "stale" &&
+      parseFiniteNumber(row.revenue_30d_usd.value) !== null &&
       row.revenue_30d_usd.provenance !== "stale",
   );
-  const chainTvlLive = payload.sections.macro.data?.chain_tvl_usd.value !== null;
-  return inputsComplete && feesFresh && Boolean(chainTvlLive);
+  const chainTvlLive = parseFiniteNumber(payload.sections.macro.data?.chain_tvl_usd.value) !== null;
+  return inputsComplete && feesFresh && chainTvlLive;
+}
+
+/**
+ * Single save choke point. A baseline is written only for a fully healthy run:
+ * overall ok, confidence not degraded, every data source live, and every
+ * decision input except p4b a finite number. The last-good store's own
+ * durability badge is excluded: tests use in-memory PGlite, and a degraded
+ * store already forces overallStatus to partial before this check.
+ */
+export function baselineMayBeSaved(payload: DashboardPayload, registryHealthyRun: boolean): boolean {
+  if (!registryHealthyRun) return false;
+  if (payload.overallStatus !== "ok") return false;
+  if (payload.decision_engine.confidence === "degraded") return false;
+  if (payload.meta.served_from_last_good) return false;
+  if (Object.values(payload.sections).some((section) => section.status !== "ok")) return false;
+  const unrestored = payload.meta.sources.every(
+    (source) => source.key === "last_good_store" || source.status === "live",
+  );
+  if (!unrestored) return false;
+  return decisionInputsComplete(payload);
 }
 
 function liveMacroClearsG1(payload: DashboardPayload): boolean {
@@ -451,7 +474,7 @@ async function saveDecisionMemory(
   payload: DashboardPayload,
   previous: DecisionSafetyMemory,
 ): Promise<boolean> {
-  const complete = decisionInputsComplete(payload) && registryHealthy;
+  const complete = baselineMayBeSaved(payload, registryHealthy);
   let guardrails = complete
     ? payload.decision_engine.guardrail_overrides
     : [
@@ -613,18 +636,6 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
     merged.decision_engine = { ...merged.decision_engine, confidence: "degraded" };
     if (merged.overallStatus === "ok") merged.overallStatus = "partial";
   }
-  if (await saveDecisionMemory(merged, safety)) storeStatus = "degraded";
-  if (safety.healthyScore === null && !registryHealthy) {
-    const score = merged.decision_engine.score;
-    merged.decision_engine = {
-      ...merged.decision_engine,
-      score: score !== null && score > 54.9 ? 54.9 : score,
-      posture:
-        merged.decision_engine.posture === "aggressive" || merged.decision_engine.posture === "selective_offense"
-          ? "balanced"
-          : merged.decision_engine.posture,
-    };
-  }
   if (
     (merged.sections.macro.data === null ||
       merged.sections.macro.data.stablecoin_30d_pct.value === null ||
@@ -635,6 +646,26 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
     merged.overallStatus = "partial";
   }
   merged = attachStoreHealth(merged, storeStatus, fetchedAt);
+  if (!baselineMayBeSaved(merged, registryHealthy) && merged.overallStatus === "ok") {
+    merged.overallStatus = "partial";
+    merged.decision_engine = { ...merged.decision_engine, confidence: "degraded" };
+    merged = attachStoreHealth(merged, storeStatus, fetchedAt);
+  }
+  if (await saveDecisionMemory(merged, safety)) {
+    storeStatus = "degraded";
+    merged = attachStoreHealth(merged, storeStatus, fetchedAt);
+  }
+  if (safety.healthyScore === null && !baselineMayBeSaved(merged, registryHealthy)) {
+    const score = merged.decision_engine.score;
+    merged.decision_engine = {
+      ...merged.decision_engine,
+      score: score !== null && score > 54.9 ? 54.9 : score,
+      posture:
+        merged.decision_engine.posture === "aggressive" || merged.decision_engine.posture === "selective_offense"
+          ? "balanced"
+          : merged.decision_engine.posture,
+    };
+  }
   cache = { payload: merged, storedAt: Date.now() };
   return merged;
 }
