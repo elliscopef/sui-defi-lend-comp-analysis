@@ -17,9 +17,12 @@ import {
   dexsSchema,
   feesSchema,
   graphqlResponseSchema,
+  coinPricesSchema,
   historicalChainTvlSchema,
+  llamaOverviewSchema,
   llamaProtocolSchema,
-  merklListSchema,
+  merklCampaignsSchema,
+  merklOpportunitiesSchema,
   naviPoolsSchema,
   naviStatsSchema,
   revenueSchema,
@@ -380,8 +383,8 @@ export async function fetchAllSources(): Promise<FetchBundle> {
     fees: validateResult(fees, feesSchema, "fees"),
     revenue: validateResult(revenue, revenueSchema, "revenue"),
     yields: validateResult(yields, yieldsSchema, "yields"),
-    merklOpportunities: validateResult(merklOpportunities, merklListSchema, "merkl opportunities"),
-    merklCampaigns: validateResult(merklCampaigns, merklListSchema, "merkl campaigns"),
+    merklOpportunities: validateResult(merklOpportunities, merklOpportunitiesSchema, "merkl opportunities"),
+    merklCampaigns: validateResult(merklCampaigns, merklCampaignsSchema, "merkl campaigns"),
     naviPools: validateResult(naviPools, naviPoolsSchema, "navi pools"),
     naviStats: validateResult(naviStats, naviStatsSchema, "navi stats"),
     graphqlUsers: validateResult(graphqlUsers, graphqlResponseSchema, "graphql users"),
@@ -410,7 +413,18 @@ export async function fetchAllSources(): Promise<FetchBundle> {
           };
         }
         const prices = await fetchCoinPricesUsd(requested);
-        const priced = requested.filter((coin) => typeof prices[coin] === "number");
+        const checked = validateOrFail(coinPricesSchema, prices, "coin prices");
+        if (!checked.ok) {
+          return {
+            ok: false as const,
+            error: checked.error,
+            latencyMs: 0,
+            status: 200,
+          };
+        }
+        const priced = requested.filter(
+          (coin) => typeof prices[coin] === "number" || typeof prices[coin.replace(/^0x/, "")] === "number",
+        );
         if (!priced.length) {
           return {
             ok: false as const,

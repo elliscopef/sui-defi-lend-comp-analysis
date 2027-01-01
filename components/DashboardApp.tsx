@@ -23,6 +23,7 @@ import {
 } from "recharts";
 import { MetricValue } from "@/components/MetricValue";
 import { ProvenancePill } from "@/components/ProvenancePill";
+import { shareOf, sumKnown } from "@/lib/display-sums";
 import { formatPct, formatUsd, maskActionText } from "@/lib/format";
 import { countdownParts, formatEt, formatEtDate } from "@/lib/time";
 import {
@@ -349,12 +350,12 @@ function SourceHealth({ payload }: { payload: DashboardPayload }) {
         <table aria-label="Data source health">
           <thead>
             <tr>
-              <th>Source</th>
-              <th>Status</th>
-              <th>Last success (ET)</th>
-              <th className="num">Cache age</th>
-              <th className="num">Latency</th>
-              <th>Note</th>
+              <th scope="col">Source</th>
+              <th scope="col">Status</th>
+              <th scope="col">Last success (ET)</th>
+              <th scope="col" className="num">Cache age</th>
+              <th scope="col" className="num">Latency</th>
+              <th scope="col">Note</th>
             </tr>
           </thead>
           <tbody>
@@ -531,6 +532,7 @@ function PulseView({
               campaigns.map((c) => {
                 const cd = countdownParts(c.end_utc, now);
                 const hot = !cd.ended && cd.days <= 14;
+                const cliff = payload.war_room?.cliffs.find((item) => item.campaign_id === c.campaign_id);
                 return (
                   <Link
                     key={c.campaign_id}
@@ -542,6 +544,18 @@ function PulseView({
                         <div className="text-[13px]">{c.name}</div>
                         <div className="text-[12px] text-[var(--ink-muted)]">
                           {c.protocol_id} · {c.target_pool}
+                          {hot ? " · Capture window" : cd.days <= 21 ? " · Prepare" : ""}
+                        </div>
+                        <div className="mt-1 text-[12px] text-[var(--ink-muted)]">
+                          TVL at risk{" "}
+                          {privacy
+                            ? "••••"
+                            : c.tvl_at_risk_usd.value === null
+                              ? "—"
+                              : formatUsd(c.tvl_at_risk_usd.value)}
+                          {" · "}
+                          Post-cliff APY{" "}
+                          {cliff?.post_cliff_apy_pct == null ? "—" : `${cliff.post_cliff_apy_pct.toFixed(2)}%`}
                         </div>
                       </div>
                       <div className="num text-right">
@@ -636,16 +650,16 @@ function Scorecard({ protocols, privacy }: { protocols: ProtocolRow[]; privacy: 
       <table aria-label="Four-protocol head-to-head">
         <thead>
           <tr>
-            <th>Protocol</th>
-            <th className="num">TVL</th>
-            <th className="num">Active Borrows</th>
-            <th className="num">Utilization</th>
-            <th className="num">30d Revenue</th>
-            <th className="num">Subsidies</th>
-            <th className="num">Rev / $1M TVL</th>
-            <th className="num">Market Share</th>
-            <th className="num">7d TVL Δ</th>
-            <th>Users</th>
+            <th scope="col">Protocol</th>
+            <th scope="col" className="num">TVL</th>
+            <th scope="col" className="num">Active Borrows</th>
+            <th scope="col" className="num">Utilization</th>
+            <th scope="col" className="num">30d Revenue</th>
+            <th scope="col" className="num">Subsidies</th>
+            <th scope="col" className="num">Rev / $1M TVL</th>
+            <th scope="col" className="num">Market Share</th>
+            <th scope="col" className="num">7d TVL Δ</th>
+            <th scope="col">Users</th>
           </tr>
         </thead>
         <tbody>
@@ -883,13 +897,13 @@ function MacroView({
         <table aria-label="NAVI sub-product mix">
           <thead>
             <tr>
-              <th>Product</th>
-              <th className="num">TVL</th>
-              <th className="num">7d Δ</th>
-              <th className="num">30d Δ</th>
-              <th className="num">30d Revenue</th>
-              <th className="num">DefiLlama</th>
-              <th className="num">Variance</th>
+              <th scope="col">Product</th>
+              <th scope="col" className="num">TVL</th>
+              <th scope="col" className="num">7d Δ</th>
+              <th scope="col" className="num">30d Δ</th>
+              <th scope="col" className="num">30d Revenue</th>
+              <th scope="col" className="num">DefiLlama</th>
+              <th scope="col" className="num">Variance</th>
             </tr>
           </thead>
           <tbody>
@@ -938,9 +952,13 @@ function SubsidyView({
   const pools = payload.sections.pools.data ?? [];
   const active = campaigns.filter(isActiveCampaign);
   const ended = campaigns.filter((c) => c.status === "ended");
-  const totalUsd = active.reduce((a, c) => a + (c.daily_burn_usd.value ?? 0), 0);
-  const totalSui = active.reduce((a, c) => a + (c.daily_burn_sui.value ?? 0), 0);
-  const naviUsd = active.filter((c) => c.protocol_id === "navi").reduce((a, c) => a + (c.daily_burn_usd.value ?? 0), 0);
+  const subsidiesAvailable = payload.sections.subsidies.data !== null;
+  const totalUsd = subsidiesAvailable ? sumKnown(active.map((c) => c.daily_burn_usd.value)) : null;
+  const totalSui = subsidiesAvailable ? sumKnown(active.map((c) => c.daily_burn_sui.value)) : null;
+  const naviUsd = subsidiesAvailable
+    ? sumKnown(active.filter((c) => c.protocol_id === "navi").map((c) => c.daily_burn_usd.value))
+    : null;
+  const naviShare = shareOf(naviUsd, totalUsd);
   const naviNative = payload.war_room?.navi_native_daily_incentive_usd;
   const competitor = active
     .filter((c) => c.protocol_id !== "navi")
@@ -952,35 +970,29 @@ function SubsidyView({
 
   const split = pools
     .filter((p) => ["usdc", "usdsui", "sui", "lst", "btc"].includes(p.asset_class))
+    .filter((p) => p.base_supply_apy_pct.value !== null && p.incentive_supply_apy_pct.value !== null)
     .slice(0, 20)
     .map((p) => ({
       name: `${p.protocol_id} ${p.asset_symbol}${p.pool_label.includes("wUSDC") || p.asset_symbol !== p.pool_label.split(" ").at(-1) ? ` ${p.pool_id.slice(-4)}` : ""}`,
-      base: p.base_supply_apy_pct.value ?? 0,
-      incentive: p.incentive_supply_apy_pct.value ?? 0,
+      base: p.base_supply_apy_pct.value as number,
+      incentive: p.incentive_supply_apy_pct.value as number,
       share:
         p.total_supply_apy_pct.value && p.incentive_supply_apy_pct.value !== null
           ? (p.incentive_supply_apy_pct.value / p.total_supply_apy_pct.value) * 100
-          : 0,
+          : null,
     }));
 
   return (
     <div className="flex flex-col gap-8">
       <section className="grid gap-4 md:grid-cols-2 lg:grid-cols-5">
         <div className="card">
-          <div className="micro">Total active Merkl subsidies</div>
-          {subsidiesLoaded ? (
-            <>
-              <div className="num mt-2 text-[22px]">{privacy ? "••••" : `${formatUsd(totalUsd)}/day`}</div>
-              <div className="num text-[12px] text-[var(--ink-muted)]">
-                {privacy ? "••••" : `${totalSui.toFixed(2)} SUI/day`}
-              </div>
-            </>
-          ) : (
-            <div className="mt-2 flex flex-col items-start gap-1 text-[22px]">
-              <span className="num">—</span>
-              <ProvenancePill provenance="unavailable" title="Merkl campaigns unavailable" />
-            </div>
-          )}
+          <div className="micro">Total active subsidies</div>
+          <div className="num mt-2 text-[22px]">
+            {totalUsd === null ? "—" : privacy ? "••••" : `${formatUsd(totalUsd)}/day`}
+          </div>
+          <div className="num text-[12px] text-[var(--ink-muted)]">
+            {totalSui === null ? "—" : privacy ? "••••" : `${totalSui.toFixed(2)} SUI/day`}
+          </div>
         </div>
         <div className="card">
           <div className="micro">NAVI est. native incentives</div>
@@ -1000,7 +1012,7 @@ function SubsidyView({
         <div className="card">
           <div className="micro">NAVI share of Merkl subsidies</div>
           <div className="num mt-2 text-[22px]">
-            {totalUsd > 0 ? `${((naviUsd / totalUsd) * 100).toFixed(1)}%` : "—"}
+            {naviShare === null ? "—" : `${naviShare.toFixed(1)}%`}
           </div>
         </div>
         <div className="card">
@@ -1133,15 +1145,18 @@ function SubsidyView({
         <table aria-label="Cliff timeline and estimated post-cliff APY">
           <thead>
             <tr>
-              <th>Campaign</th>
-              <th>Pool</th>
-              <th>End</th>
-              <th className="num">Days left</th>
-              <th className="num">Post-cliff APY</th>
+              <th scope="col">Campaign</th>
+              <th scope="col">Pool</th>
+              <th scope="col">End</th>
+              <th scope="col" className="num">Days left</th>
+              <th scope="col" className="num">Post-cliff APY</th>
+              <th scope="col" className="num">TVL at risk</th>
             </tr>
           </thead>
           <tbody>
-            {(payload.war_room?.cliffs ?? []).map((c) => (
+            {(payload.war_room?.cliffs ?? []).map((c) => {
+              const campaign = (payload.sections.subsidies.data ?? []).find((item) => item.campaign_id === c.campaign_id);
+              return (
               <tr key={c.campaign_id}>
                 <td>
                   {c.name}
@@ -1154,8 +1169,16 @@ function SubsidyView({
                   {c.post_cliff_apy_pct == null ? "—" : `${c.post_cliff_apy_pct.toFixed(2)}%`}
                   <div className="text-[11px] text-[var(--ink-muted)]">Estimate</div>
                 </td>
+                <td className="num">
+                  {privacy
+                    ? "••••"
+                    : campaign?.tvl_at_risk_usd.value == null
+                      ? "—"
+                      : formatUsd(campaign.tvl_at_risk_usd.value)}
+                </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
         <p className="mt-3 text-[12px] text-[var(--ink-muted)]">
@@ -1168,15 +1191,15 @@ function SubsidyView({
         <table aria-label="Subsidy-to-revenue efficiency">
           <thead>
             <tr>
-              <th>Protocol</th>
-              <th>Campaign</th>
-              <th>Target</th>
-              <th className="num">Daily burn</th>
-              <th>Expiry</th>
-              <th className="num">Incentive APR</th>
-              <th className="num">Incentive share</th>
-              <th className="num">Subsidy/Revenue</th>
-              <th className="num">TVL at risk</th>
+              <th scope="col">Protocol</th>
+              <th scope="col">Campaign</th>
+              <th scope="col">Target</th>
+              <th scope="col" className="num">Daily burn</th>
+              <th scope="col">Expiry</th>
+              <th scope="col" className="num">Incentive APR</th>
+              <th scope="col" className="num">Incentive share</th>
+              <th scope="col" className="num">Subsidy/Revenue</th>
+              <th scope="col" className="num">TVL at risk</th>
             </tr>
           </thead>
           <tbody>
@@ -1299,21 +1322,36 @@ function PoolsView({ payload, privacy }: { payload: DashboardPayload; privacy: b
                 </div>
               );
             }
-            const supplied = rows.reduce((a, r) => a + (r.supplied_usd.value ?? 0), 0);
+            const supplied = sumKnown(rows.map((r) => r.supplied_usd.value));
+            const borrowed = sumKnown(rows.map((r) => r.borrows_usd.value));
+            const users = sumKnown(rows.map((r) => r.users.value));
             const best = rows[0];
             return (
               <div key={id} className={`card ${id === "navi" ? "bg-[var(--mint-wash)]" : ""}`}>
                 <div className="micro">{id}</div>
-                <div className="num mt-2 text-[20px]">{privacy ? "••••" : formatUsd(supplied)}</div>
+                <div className="num mt-2 text-[20px]">
+                  {supplied === null ? "—" : privacy ? "••••" : formatUsd(supplied)}
+                </div>
+                <div className="mt-1 text-[12px] text-[var(--ink-muted)]">Gross supplied</div>
                 <div className="mt-2 text-[12px]">
-                  Total APY{" "}
-                  <MetricValue metric={best.total_supply_apy_pct} privacy={false} kind="pctPlain" />
+                  Borrowed{" "}
+                  {borrowed === null ? "—" : privacy ? "••••" : formatUsd(borrowed)}
                 </div>
                 <div className="mt-1 text-[12px]">
-                  Users {best.users.value === null ? "—" : best.users.value.toLocaleString("en-US")}
+                  Utilization{" "}
+                  <MetricValue metric={best.utilization_pct} privacy={false} kind="pctPlain" />
+                </div>
+                <div className="mt-1 text-[12px]">
+                  Base / Incentive{" "}
+                  <MetricValue metric={best.base_supply_apy_pct} privacy={false} kind="pctPlain" showPill={false} />
+                  {" / "}
+                  <MetricValue metric={best.incentive_supply_apy_pct} privacy={false} kind="pctPlain" showPill={false} />
+                </div>
+                <div className="mt-1 text-[12px]">
+                  Users {users === null ? "—" : users.toLocaleString("en-US")}
                   {best.users.borrowers != null ? ` · Borrowers ${best.users.borrowers.toLocaleString("en-US")}` : ""}{" "}
                   <ProvenancePill
-                    provenance={best.users.provenance}
+                    provenance={users === null ? "unavailable" : best.users.provenance}
                     title={best.users.method ?? best.users.reason ?? undefined}
                     label={best.users.badge}
                   />
@@ -1336,7 +1374,7 @@ function PoolsView({ payload, privacy }: { payload: DashboardPayload; privacy: b
                   ["total_supply_apy_pct", "Total APY"],
                 ] as const
               ).map(([key, label]) => (
-                <th
+                <th scope="col"
                   key={key}
                   className={key === "asset_symbol" ? "" : "num"}
                   aria-label={`Sort pools by ${label}`}
@@ -1351,15 +1389,15 @@ function PoolsView({ payload, privacy }: { payload: DashboardPayload; privacy: b
                   {label}
                 </th>
               ))}
-              <th className="num">Borrowed</th>
-              <th className="num">Net available</th>
-              <th className="num">Native S/B</th>
-              <th className="num">Llama TVL</th>
-              <th className="num">TVL var</th>
-              <th className="num">Base APY</th>
-              <th className="num">Incentive APY</th>
-              <th>Users</th>
-              <th>Provenance</th>
+              <th scope="col" className="num">Borrowed</th>
+              <th scope="col" className="num">Net available</th>
+              <th scope="col" className="num">Native S/B</th>
+              <th scope="col" className="num">Llama TVL</th>
+              <th scope="col" className="num">TVL var</th>
+              <th scope="col" className="num">Base APY</th>
+              <th scope="col" className="num">Incentive APY</th>
+              <th scope="col">Users</th>
+              <th scope="col">Provenance</th>
             </tr>
           </thead>
           <tbody>
@@ -1449,12 +1487,12 @@ function MethodologyView({ payload }: { payload: DashboardPayload }) {
         <table aria-label="Live data adapter status">
           <thead>
             <tr>
-              <th>Source</th>
-              <th>Endpoints</th>
-              <th>Status</th>
-              <th className="num">Latency</th>
-              <th>Fallback</th>
-              <th>Fields</th>
+              <th scope="col">Source</th>
+              <th scope="col">Endpoints</th>
+              <th scope="col">Status</th>
+              <th scope="col" className="num">Latency</th>
+              <th scope="col">Fallback</th>
+              <th scope="col">Fields</th>
             </tr>
           </thead>
           <tbody>
@@ -1487,10 +1525,10 @@ function MethodologyView({ payload }: { payload: DashboardPayload }) {
         <table aria-label="Decision engine configuration">
           <thead>
             <tr>
-              <th>Rule</th>
-              <th>Input</th>
-              <th className="num">Points</th>
-              <th>Provenance</th>
+              <th scope="col">Rule</th>
+              <th scope="col">Input</th>
+              <th scope="col" className="num">Points</th>
+              <th scope="col">Provenance</th>
             </tr>
           </thead>
           <tbody>
@@ -1619,8 +1657,57 @@ function StrategyView({ payload, privacy }: { payload: DashboardPayload; privacy
     setAssumptions((prev) => ({ ...prev, [key]: value }));
   }
 
+  const engine = payload.decision_engine;
+  const nearestCliff = (payload.war_room?.cliffs ?? [])
+    .filter((c) => c.protocol_id !== "navi")
+    .slice()
+    .sort((a, b) => (a.days_remaining ?? 999) - (b.days_remaining ?? 999))[0];
+  const fluidUsdc = (payload.sections.pools.data ?? []).find(
+    (p) => p.protocol_id === "fluid" && p.asset_symbol.toUpperCase() === "USDC",
+  );
+
   return (
     <div className="flex flex-col gap-6">
+      <section className="card">
+        <div className="micro mb-3">Live decision context</div>
+        <div className="grid gap-4 md:grid-cols-4">
+          <div>
+            <div className="micro">Posture</div>
+            <div className="display mt-1 text-[22px]">{POSTURE_LABEL[engine.posture] ?? engine.posture}</div>
+            <div className="num text-[13px] text-[var(--ink-muted)]">
+              {engine.score === null ? "—" : `${engine.score.toFixed(1)} / 100`}
+            </div>
+          </div>
+          <div>
+            <div className="micro">Nearest competitor cliff</div>
+            <div className="num mt-1 text-[22px]">
+              {live.nearest_cliff_days == null ? "—" : `${Math.floor(live.nearest_cliff_days)}d`}
+            </div>
+            <div className="text-[12px] text-[var(--ink-muted)]">
+              {nearestCliff ? `${nearestCliff.protocol_id} · ${nearestCliff.target_pool}` : "No live competitor cliff"}
+            </div>
+          </div>
+          <div>
+            <div className="micro">Fluid USDC gross supplied</div>
+            <div className="num mt-1 text-[22px]">
+              {fluidUsdc?.supplied_usd.value == null
+                ? "—"
+                : privacy
+                  ? "••••"
+                  : formatUsd(fluidUsdc.supplied_usd.value)}
+            </div>
+            <div className="text-[12px] text-[var(--ink-muted)]">TVL exposed to the live Merkl campaign</div>
+          </div>
+          <div>
+            <div className="micro">Estimated post-cliff APY</div>
+            <div className="num mt-1 text-[22px]">
+              {nearestCliff?.post_cliff_apy_pct == null ? "—" : `${nearestCliff.post_cliff_apy_pct.toFixed(2)}%`}
+            </div>
+            <div className="text-[12px] text-[var(--ink-muted)]">Estimate: incentive APY assumed to go to 0</div>
+          </div>
+        </div>
+      </section>
+
       <section className="card">
         <div className="micro mb-3">Editable assumptions · shown on screen, not hidden constants</div>
         <div className="grid gap-3 md:grid-cols-3">

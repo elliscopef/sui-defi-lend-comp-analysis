@@ -74,7 +74,8 @@ function overviewValue(
   field: "total24h" | "total7d" | "total30d",
 ): number | null {
   if (!overview.ok) return null;
-  const hit = overview.data.protocols?.find((p) => p.slug === slug);
+  if (!overview.data || !Array.isArray(overview.data.protocols)) return null;
+  const hit = overview.data.protocols.find((p) => p.slug === slug);
   const v = hit?.[field];
   return typeof v === "number" ? v : null;
 }
@@ -251,13 +252,13 @@ export function buildDashboardPayload(
   }
 
   const price = bundle.suiPrice.ok
-    ? bundle.suiPrice.data.coins["coingecko:sui"]?.price ?? null
+    ? bundle.suiPrice.data?.coins?.["coingecko:sui"]?.price ?? null
     : null;
   const pct1d = bundle.suiPct1d.ok
-    ? bundle.suiPct1d.data.coins["coingecko:sui"] ?? null
+    ? bundle.suiPct1d.data?.coins?.["coingecko:sui"] ?? null
     : null;
   const pct7d = bundle.suiPct7d.ok
-    ? bundle.suiPct7d.data.coins["coingecko:sui"] ?? null
+    ? bundle.suiPct7d.data?.coins?.["coingecko:sui"] ?? null
     : null;
 
   const macroLatency = Math.max(
@@ -1483,7 +1484,20 @@ export function buildDashboardPayload(
       ENDPOINTS.naviStats,
       ENDPOINTS.voloVaults,
     ], ["pools", "stats", "borrow APY", "active users", "Volo vault TVL"]),
-    health("defillama", "DefiLlama", [bundle.chains, bundle.yields, bundle.fees, bundle.revenue], 3600, [
+    health("defillama", "DefiLlama", [
+      bundle.chains,
+      bundle.historicalChainTvl,
+      bundle.stablecoins,
+      bundle.dexs,
+      bundle.suiPrice,
+      bundle.suiPct1d,
+      bundle.suiPct7d,
+      bundle.yields,
+      bundle.fees,
+      bundle.revenue,
+      bundle.bridgeAggregators,
+      ...Object.values(bundle.protocols),
+    ], 3600, [
       ENDPOINTS.chains,
       ENDPOINTS.yields,
       ENDPOINTS.fees,
@@ -1683,6 +1697,17 @@ function coverageProvenance(coverage: ScanCoverage, fetchedAt: string | null): P
   }
   if (coverage === "partial") return "estimated";
   return "unavailable";
+}
+
+function retainStaleProvenance<T extends { provenance: Provenance }>(
+  previous: T | undefined,
+  next: T,
+  freezeStale = false,
+): T {
+  if ((freezeStale || previous?.provenance === "stale") && next.provenance !== "unavailable") {
+    return { ...next, provenance: "stale" };
+  }
+  return next;
 }
 
 function coverageBadge(coverage: ScanCoverage): string {

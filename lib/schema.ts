@@ -43,7 +43,37 @@ export const naviStatsSchema = z.object({
   }).passthrough(),
 }).passthrough();
 
-export const merklListSchema = z.array(z.record(z.string(), z.unknown()));
+export const merklOpportunitySchema = z
+  .object({
+    id: z.string(),
+    name: z.string().optional(),
+    apr: z.number().optional(),
+    tvl: z.number().optional(),
+    dailyRewards: z.number().optional(),
+    protocol: z
+      .object({
+        id: z.string().optional(),
+        name: z.string().optional(),
+      })
+      .passthrough()
+      .optional(),
+  })
+  .passthrough();
+
+export const merklCampaignSchema = z
+  .object({
+    campaignId: z.string(),
+    startTimestamp: z.number(),
+    endTimestamp: z.number(),
+    amount: z.union([z.string(), z.number()]),
+    opportunityId: z.string().optional(),
+    type: z.string().optional(),
+  })
+  .passthrough();
+
+export const merklOpportunitiesSchema = z.array(merklOpportunitySchema);
+export const merklCampaignsSchema = z.array(merklCampaignSchema);
+export const merklListSchema = merklCampaignsSchema;
 
 export const llamaProtocolSchema = z
   .object({
@@ -199,6 +229,8 @@ export const coinPricesResponseSchema = z
       .optional(),
   })
   .passthrough();
+
+export const coinPricesSchema = z.record(z.string(), z.number());
 
 export function validateOrFail<T>(
   schema: z.ZodType<T>,
