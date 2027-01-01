@@ -6,11 +6,15 @@ export interface PriceMergeResult {
   merged: boolean;
 }
 
+function canonicalCoin(coin: string): string {
+  return coin.trim().toLowerCase();
+}
+
 function numericPrices(input: Record<string, number> | null | undefined): Record<string, number> {
   const out: Record<string, number> = {};
   if (!input || typeof input !== "object") return out;
   for (const [coin, price] of Object.entries(input)) {
-    if (typeof price === "number" && Number.isFinite(price)) out[coin] = price;
+    if (typeof price === "number" && Number.isFinite(price) && price > 0) out[coin] = price;
   }
   return out;
 }
@@ -24,7 +28,11 @@ export function mergeCoinPrices(
   const prices: Record<string, number> = { ...saved };
   const freshCoins = Object.keys(freshPrices);
   for (const coin of freshCoins) prices[coin] = freshPrices[coin];
-  const staleCoins = Object.keys(saved).filter((coin) => freshPrices[coin] === undefined);
+  const freshCanonical = new Set(Object.keys(freshPrices).map(canonicalCoin));
+  const staleCoins = Object.keys(saved).filter((coin) => {
+    const canonical = canonicalCoin(coin);
+    return !freshCanonical.has(canonical) && freshPrices[coin] === undefined;
+  });
   return {
     prices,
     staleCoins,

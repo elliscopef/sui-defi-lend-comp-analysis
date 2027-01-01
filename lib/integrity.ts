@@ -1,4 +1,4 @@
-import { parseFiniteNumber, parseNonNegativeNumber } from "./finite";
+import { parseField, parseFiniteNumber } from "./finite";
 
 /** Pure data-integrity helpers required by the PRISM live contract. */
 
@@ -231,13 +231,13 @@ export function wormholeSuiNetFlow(payload: {
   let inbound = 0;
   for (const tx of payload.txs ?? []) {
     if (tx.chain === 21) {
-      const volume = parseNonNegativeNumber(tx.volume ?? 0);
+      const volume = parseField(tx.volume, "usd");
       if (volume === null) return { inbound: Number.NaN, outbound: Number.NaN, net: Number.NaN };
       outbound += volume;
     }
     for (const dest of tx.destinations ?? []) {
       if (dest.chain === 21) {
-        const volume = parseNonNegativeNumber(dest.volume ?? 0);
+        const volume = parseField(dest.volume, "usd");
         if (volume === null) return { inbound: Number.NaN, outbound: Number.NaN, net: Number.NaN };
         inbound += volume;
       }

@@ -8,7 +8,7 @@ import {
   type DecisionSafetyMemory,
 } from "./build-payload";
 import { fetchAllSources, type FetchBundle } from "./fetch-bundle";
-import { registryStatus, rejectEmptySources } from "./decision-sources";
+import { collectMembership, registryStatus, rejectEmptySources, type SourceMembership } from "./decision-sources";
 import { parseFiniteNumber } from "./finite";
 import type { FetchResult } from "./http";
 import { storeDurability } from "./db";
@@ -358,6 +358,15 @@ export function attachStoreHealth(
     },
   ];
   if (storeStatus === "degraded" && payload.overallStatus === "ok") payload.overallStatus = "partial";
+  // Production with no durable store cannot keep a healthy baseline, so confidence must degrade.
+  if (
+    process.env.NODE_ENV === "production" &&
+    process.env.VITEST !== "true" &&
+    !durability.durable
+  ) {
+    payload.decision_engine = { ...payload.decision_engine, confidence: "degraded" };
+    if (payload.overallStatus === "ok") payload.overallStatus = "partial";
+  }
   return payload;
 }
 
@@ -536,8 +545,23 @@ async function dropAbsentPools(
   return { payload: merged, degraded };
 }
 
+async function loadMembership(): Promise<SourceMembership> {
+  try {
+    const saved = await loadSourceLastGood("sourceMembership");
+    return saved?.data && typeof saved.data === "object" ? (saved.data as SourceMembership) : {};
+  } catch {
+    return {};
+  }
+}
+
 async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promise<DashboardPayload> {
-  const fetched = rejectEmptySources(await fetchAllSources());
+  const previousMembers = await loadMembership();
+  const rawFetched = await fetchAllSources();
+  const freshPriceCoins =
+    rawFetched.coinPrices.ok && rawFetched.coinPrices.data && typeof rawFetched.coinPrices.data === "object"
+      ? Object.keys(rawFetched.coinPrices.data)
+      : [];
+  const fetched = rejectEmptySources(rawFetched, previousMembers);
   const fetchedAt = new Date().toISOString();
   registryHealthy = false;
   let storeStatus: "live" | "degraded" = "live";
@@ -562,8 +586,18 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
   const built = buildDashboardPayload(working, trigger);
   // A retained price for a coin no displayed pool uses (e.g. a delisted asset) is not a stale dashboard.
   // When the price source itself failed, stay conservative and keep the coinPrices stale flag.
+  // A partial fresh map marks stale only the pools whose coin was missing from that fresh map.
+  if (rawFetched.coinPrices.ok) {
+    const freshCanonical = new Set(freshPriceCoins.map((coin) => (normalizeCoinType(coin) ?? coin).toLowerCase()));
+    staleCoins = (built.sections.pools.data ?? [])
+      .map((row) => row.coin_type)
+      .filter((coin): coin is string => Boolean(coin))
+      .filter((coin) => !freshCanonical.has((normalizeCoinType(coin) ?? coin).toLowerCase()));
+  }
   staleCoins = usedStaleCoins(built.sections.pools.data, staleCoins);
   if (fetched.coinPrices.ok && !staleCoins.length) {
+    staleKeys = staleKeys.filter((key) => key !== "coinPrices");
+  } else if (rawFetched.coinPrices.ok && staleCoins.length) {
     staleKeys = staleKeys.filter((key) => key !== "coinPrices");
   }
   const fresh = markRestoredStale(built, staleKeys);
@@ -629,7 +663,7 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
   if (merged.meta.served_from_last_good || Object.values(merged.sections).some((section) => section.status === "degraded")) {
     merged = rescoreDecisionFromPayload(merged, safety);
   }
-  const registry = registryStatus(fetched, staleKeys);
+  const registry = registryStatus(fetched, staleKeys, previousMembers);
   const inputsComplete = decisionInputsComplete(merged);
   registryHealthy = registry.healthy && inputsComplete && !merged.meta.served_from_last_good;
   if (!registryHealthy) {
@@ -654,6 +688,14 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
   if (await saveDecisionMemory(merged, safety)) {
     storeStatus = "degraded";
     merged = attachStoreHealth(merged, storeStatus, fetchedAt);
+  }
+  if (baselineMayBeSaved(merged, registryHealthy)) {
+    try {
+      await saveSourceLastGood("sourceMembership", collectMembership(fetched), fetchedAt);
+    } catch {
+      storeStatus = "degraded";
+      merged = attachStoreHealth(merged, storeStatus, fetchedAt);
+    }
   }
   if (safety.healthyScore === null && !baselineMayBeSaved(merged, registryHealthy)) {
     const score = merged.decision_engine.score;

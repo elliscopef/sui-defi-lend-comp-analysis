@@ -13,6 +13,16 @@ export function toFiniteNumber(raw: string | number | null | undefined): number 
   return Number.isFinite(n) ? n : null;
 }
 
+/** Strict on-chain amount: invalid numeric input throws instead of becoming null. */
+export function requireFiniteNumber(raw: unknown, label: string): number {
+  if (raw === null || raw === undefined || raw === "") {
+    throw new Error(`${label} is missing`);
+  }
+  const n = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() !== "" ? Number(raw) : NaN;
+  if (!Number.isFinite(n) || n < 0) throw new Error(`${label} is invalid`);
+  return n;
+}
+
 export function scaleByDecimals(
   raw: string | number | null | undefined,
   decimals: number | null | undefined,

@@ -6,7 +6,7 @@ import {
   fluidVaultDebtNative,
   scaleByDecimals,
   suilendBorrowedNative,
-  toFiniteNumber,
+  requireFiniteNumber,
 } from "./scale";
 import { coinPricesResponseSchema, validateOrFail } from "../schema";
 
@@ -92,17 +92,20 @@ async function fetchSuilendPools(): Promise<OnchainPoolLiquidity[]> {
         : typeof asRecord(rec.coin_type)?.name === "string"
           ? String(asRecord(rec.coin_type)?.name)
           : null;
-    if (!coinRaw) continue;
-    const decimals = toFiniteNumber(
+    if (!coinRaw) throw new Error("Suilend reserve is missing coin_type");
+    const decimals = requireFiniteNumber(
       typeof rec.mint_decimals === "string" || typeof rec.mint_decimals === "number"
         ? rec.mint_decimals
         : null,
+      "Suilend mint_decimals",
     );
     const meta = await symbolForCoin(coinRaw, decimals);
+    requireFiniteNumber(rec.available_amount, "Suilend available_amount");
+    requireFiniteNumber(decimalValue(rec.borrowed_amount), "Suilend borrowed_amount");
     const available = scaleByDecimals(rec.available_amount as string, meta.decimals);
     const borrowed = suilendBorrowedNative(decimalValue(rec.borrowed_amount), meta.decimals);
-    const supplied =
-      available !== null && borrowed !== null ? available + borrowed : available;
+    if (available === null || borrowed === null) throw new Error("Suilend reserve amounts are invalid");
+    const supplied = available + borrowed;
     out.push({
       protocol_id: "suilend",
       symbol: meta.symbol,
@@ -182,11 +185,15 @@ async function fetchCurrentPools(): Promise<OnchainPoolLiquidity[]> {
   for (const node of nodes) {
     const coinType = typeof node.name?.json === "string" ? node.name.json : null;
     const json = node.value?.json ?? null;
-    if (!coinType || !json) continue;
+    if (!coinType || !json) throw new Error("Current reserve is malformed");
     const meta = await symbolForCoin(coinType);
+    requireFiniteNumber(json.total_supply, "Current total_supply");
+    requireFiniteNumber(json.cash, "Current cash");
+    requireFiniteNumber(decimalValue(json.debt), "Current debt");
     const supplied = scaleByDecimals(json.total_supply as string, meta.decimals);
     const available = scaleByDecimals(json.cash as string, meta.decimals);
     const borrowed = currentDebtNative(decimalValue(json.debt), meta.decimals);
+    if (supplied === null || available === null || borrowed === null) throw new Error("Current reserve amounts are invalid");
     out.push({
       protocol_id: "current",
       symbol: meta.symbol,
@@ -206,12 +213,16 @@ async function fetchFluidPools(): Promise<OnchainPoolLiquidity[]> {
   const lending = await fetchObjectJson(FLUID_LENDING_STATE);
   const vault = await fetchObjectJson(FLUID_VAULT);
   const supply = asRecord(lending?.supply)?.value;
+  requireFiniteNumber(supply, "Fluid supply");
+  requireFiniteNumber(lending?.token_exchange_price, "Fluid token_exchange_price");
+  requireFiniteNumber(vault?.total_borrow, "Fluid total_borrow");
   const supplied = fluidLendingAssetsNative(
     supply as string,
     lending?.token_exchange_price as string,
     6,
   );
   const borrowed = fluidVaultDebtNative(vault?.total_borrow as string);
+  if (supplied === null || borrowed === null) throw new Error("Fluid reserve amounts are invalid");
   return [
     {
       protocol_id: "fluid",
