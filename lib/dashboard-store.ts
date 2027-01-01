@@ -607,7 +607,8 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
     merged = rescoreDecisionFromPayload(merged, safety);
   }
   const registry = registryStatus(fetched, staleKeys);
-  registryHealthy = registry.healthy && !merged.meta.served_from_last_good;
+  const inputsComplete = decisionInputsComplete(merged);
+  registryHealthy = registry.healthy && inputsComplete && !merged.meta.served_from_last_good;
   if (!registryHealthy) {
     merged.decision_engine = { ...merged.decision_engine, confidence: "degraded" };
     if (merged.overallStatus === "ok") merged.overallStatus = "partial";
