@@ -142,6 +142,35 @@ function markRestoredStale(payload: DashboardPayload, staleKeys: string[]): Dash
     payload.sections.macro.data = markStale(payload.sections.macro.data);
     payload.sections.macro.status = "degraded";
   }
+  if (payload.sections.macro.data && (stale.has("wormhole7d") || stale.has("wormhole30d"))) {
+    const macro = payload.sections.macro.data;
+    payload.sections.macro.data = {
+      ...macro,
+      net_bridge_flow_7d_usd: stale.has("wormhole7d") ? markStale(macro.net_bridge_flow_7d_usd) : macro.net_bridge_flow_7d_usd,
+      net_bridge_flow_30d_usd: stale.has("wormhole30d") ? markStale(macro.net_bridge_flow_30d_usd) : macro.net_bridge_flow_30d_usd,
+      wormhole_in_7d_usd: stale.has("wormhole7d") ? markStale(macro.wormhole_in_7d_usd) : macro.wormhole_in_7d_usd,
+      wormhole_out_7d_usd: stale.has("wormhole7d") ? markStale(macro.wormhole_out_7d_usd) : macro.wormhole_out_7d_usd,
+    };
+    payload.sections.macro.status = "degraded";
+    payload.sections.macro.warnings = [
+      ...(payload.sections.macro.warnings ?? []),
+      "Stale: Wormhole bridge flow restored from persisted last-good source data",
+    ];
+  }
+  if (payload.sections.protocols.data && (stale.has("revenue") || stale.has("fees"))) {
+    payload.sections.protocols.data = payload.sections.protocols.data.map((row: ProtocolRow) => ({
+      ...row,
+      revenue_30d_usd: stale.has("revenue") ? markStale(row.revenue_30d_usd) : row.revenue_30d_usd,
+      revenue_share_pct: stale.has("revenue") ? markStale(row.revenue_share_pct) : row.revenue_share_pct,
+      subsidy_to_revenue_ratio: stale.has("revenue") ? markStale(row.subsidy_to_revenue_ratio) : row.subsidy_to_revenue_ratio,
+      fees_30d_usd: stale.has("fees") ? markStale(row.fees_30d_usd) : row.fees_30d_usd,
+    }));
+    payload.sections.protocols.status = "degraded";
+    payload.sections.protocols.warnings = [
+      ...(payload.sections.protocols.warnings ?? []),
+      "Stale: revenue or fee inputs restored from persisted last-good source data",
+    ];
+  }
   if (payload.sections.subsidies.data && (stale.has("merklCampaigns") || stale.has("merklOpportunities"))) {
     payload.sections.subsidies.data = markStale(payload.sections.subsidies.data);
     payload.sections.subsidies.status = "degraded";
@@ -319,7 +348,7 @@ const POOL_ABSENCE_RUNS = 3;
 let memoryAbsence: Record<string, number> = {};
 let decisionMemory: DecisionSafetyMemory = { healthyScore: null, healthyPosture: null, guardrails: [] };
 
-async function loadDecisionMemory(): Promise<DecisionSafetyMemory> {
+async function loadDecisionMemory(): Promise<{ memory: DecisionSafetyMemory; degraded: boolean }> {
   try {
     const saved = await loadSourceLastGood("decisionSafety");
     if (saved?.data && typeof saved.data === "object") {
@@ -330,34 +359,63 @@ async function loadDecisionMemory(): Promise<DecisionSafetyMemory> {
         guardrails: Array.isArray(data.guardrails) ? data.guardrails : [],
       };
     }
+    return { memory: decisionMemory, degraded: false };
   } catch {
-    // Keep the in-memory snapshot when the store is unavailable.
+    return { memory: decisionMemory, degraded: true };
   }
-  return decisionMemory;
 }
 
-async function saveDecisionMemory(payload: DashboardPayload, previous: DecisionSafetyMemory): Promise<void> {
-  const stale = payload.decision_engine.pillars.some((pillar) =>
-    pillar.sub_metrics.some((item) => item.input_value.provenance === "stale"),
+function decisionInputsComplete(payload: DashboardPayload): boolean {
+  const inputsComplete = payload.decision_engine.pillars.every((pillar) =>
+    pillar.sub_metrics.every((item) => {
+      const provenance = item.input_value.provenance;
+      return item.input_value.value !== null && (provenance === "live" || provenance === "estimated");
+    }),
   );
-  const guardrails = stale
-    ? [
+  const feesFresh = (payload.sections.protocols.data ?? []).every(
+    (row) => row.fees_30d_usd.provenance !== "stale" && row.revenue_30d_usd.provenance !== "stale",
+  );
+  return inputsComplete && feesFresh;
+}
+
+function liveMacroClearsG1(payload: DashboardPayload): boolean {
+  const macro = payload.sections.macro.data;
+  if (!macro) return false;
+  const stable = macro.stablecoin_30d_pct;
+  const bridge = macro.net_bridge_flow_30d_usd;
+  if (stable.value === null || bridge.value === null) return false;
+  if (stable.provenance === "stale" || bridge.provenance === "stale") return false;
+  if (stable.provenance === "unavailable" || bridge.provenance === "unavailable") return false;
+  return !(stable.value < -5 && bridge.value < 0);
+}
+
+async function saveDecisionMemory(
+  payload: DashboardPayload,
+  previous: DecisionSafetyMemory,
+): Promise<boolean> {
+  const complete = decisionInputsComplete(payload);
+  let guardrails = complete
+    ? payload.decision_engine.guardrail_overrides
+    : [
         ...payload.decision_engine.guardrail_overrides,
         ...previous.guardrails.filter(
           (held) => !payload.decision_engine.guardrail_overrides.some((item) => item.id === held.id),
         ),
-      ]
-    : payload.decision_engine.guardrail_overrides;
+      ];
+  if (liveMacroClearsG1(payload)) {
+    guardrails = guardrails.filter((item) => item.id !== "G1");
+  }
   const next: DecisionSafetyMemory = {
-    healthyScore: stale ? previous.healthyScore : payload.decision_engine.score,
-    healthyPosture: stale ? previous.healthyPosture : payload.decision_engine.posture,
+    healthyScore: complete ? payload.decision_engine.score : previous.healthyScore,
+    healthyPosture: complete ? payload.decision_engine.posture : previous.healthyPosture,
     guardrails,
   };
   decisionMemory = next;
   try {
     await saveSourceLastGood("decisionSafety", next, new Date().toISOString());
+    return false;
   } catch {
-    // Memory still holds the guardrail until the store recovers.
+    return true;
   }
 }
 
@@ -483,11 +541,24 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
     storeStatus = "degraded";
   }
   merged = refreshPoolDerivedMetrics(merged);
-  const safety = await loadDecisionMemory();
+  const loaded = await loadDecisionMemory();
+  if (loaded.degraded) storeStatus = "degraded";
+  const safety = loaded.memory;
   if (merged.meta.served_from_last_good || Object.values(merged.sections).some((section) => section.status === "degraded")) {
     merged = rescoreDecisionFromPayload(merged, safety);
   }
-  await saveDecisionMemory(merged, safety);
+  if (await saveDecisionMemory(merged, safety)) storeStatus = "degraded";
+  if ((merged.sections.protocols.data ?? []).some((row) => row.fees_30d_usd.provenance === "stale")) {
+    merged.decision_engine = { ...merged.decision_engine, confidence: "degraded" };
+  }
+  if (
+    (merged.sections.macro.data === null ||
+      merged.sections.macro.data.stablecoin_30d_pct.value === null ||
+      merged.sections.macro.data.net_bridge_flow_30d_usd.value === null) &&
+    merged.overallStatus === "ok"
+  ) {
+    merged.overallStatus = "partial";
+  }
   merged = attachStoreHealth(merged, storeStatus, fetchedAt);
   cache = { payload: merged, storedAt: Date.now() };
   return merged;

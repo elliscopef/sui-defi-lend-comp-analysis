@@ -512,6 +512,12 @@ export function scoreDecisionEngine(inputs: DecisionInputs): DecisionEngine {
   else if (coverage >= 65 && !anyPillarUnavailable) confidence = "medium";
   else confidence = "degraded";
   if (anyInputStale(inputs)) confidence = "degraded";
+  const g1InputMissing =
+    stablecoin30dPct === null ||
+    bridgeFlow30dUsd === null ||
+    inputs.stablecoin30dPct.provenance === "stale" ||
+    inputs.bridgeFlow30dUsd.provenance === "stale";
+  if (g1InputMissing) confidence = "degraded";
 
   const guardrail_overrides: DecisionEngine["guardrail_overrides"] = [];
   if (
@@ -526,6 +532,13 @@ export function scoreDecisionEngine(inputs: DecisionInputs): DecisionEngine {
       id: "G1",
       reason:
         "Stablecoin 30d Δ < −5% and 30d net bridge flow is negative — posture capped at BALANCED.",
+      capped_to: "balanced",
+    });
+  } else if (g1InputMissing && (posture === "aggressive" || posture === "selective_offense")) {
+    posture = "balanced";
+    guardrail_overrides.push({
+      id: "G1",
+      reason: "G1 guardrail input missing or stale — posture capped at BALANCED.",
       capped_to: "balanced",
     });
   }

@@ -205,7 +205,7 @@ export function buildDashboardPayload(
   const warningsPools: string[] = [];
   const warningsUsers: string[] = [];
 
-  const suiChain = bundle.chains.ok
+  const suiChain = bundle.chains.ok && Array.isArray(bundle.chains.data)
     ? bundle.chains.data.find((c) => c.name === "Sui")
     : undefined;
   const chainTvl = suiChain?.tvl ?? null;
@@ -1524,10 +1524,14 @@ export function buildDashboardPayload(
   const failed = sectionsOk.filter((s) => s === null).length;
   const failureWarnings = [...warningsMacro, ...warningsPools, ...warningsProtocols, ...warningsSubs, ...warningsUsers];
   const protocolsIncomplete = protocolRows.some((r) => r.tvl_usd.value === null);
+  const macroMissing =
+    macro === null ||
+    macro.stablecoin_30d_pct.value === null ||
+    macro.net_bridge_flow_30d_usd.value === null;
   const overallStatus =
     failed >= 3
       ? "error"
-      : failed > 0 || failureWarnings.length || protocolsIncomplete
+      : failed > 0 || failureWarnings.length || protocolsIncomplete || macroMissing
         ? "partial"
         : "ok";
 
