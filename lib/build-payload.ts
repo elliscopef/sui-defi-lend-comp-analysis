@@ -15,6 +15,7 @@ import { formatEt } from "./time";
 import type { FetchBundle, LlamaProtocol, YieldPool } from "./fetch-bundle";
 import type {
   DashboardPayload,
+  Metric,
   PoolRow,
   ProtocolId,
   ProtocolRow,
@@ -41,6 +42,27 @@ const PROTOCOL_META: Record<ProtocolId, { name: string; slug: string }> = {
   fluid: { name: "Fluid (Sui)", slug: "fluid-lending" },
   current: { name: "Current Finance", slug: "current-lending" },
 };
+
+/** Finite number from a number or numeric string; anything else is null (never a truthiness check, so 0 survives). */
+function finiteOrNull(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string" && value.trim() !== "") {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function stringOrNull(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+/** Unix seconds → ISO string, or null when the upstream timestamp is not a usable positive number. */
+function unixSecondsToIso(seconds: unknown): string | null {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return null;
+  const date = new Date(seconds * 1000);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
 
 function isoNow(ms = Date.now()): string {
   return new Date(ms).toISOString();
@@ -115,6 +137,20 @@ function stableDelta(
   };
 }
 
+/** Chart points for rows that actually carry a value; a missing point is a gap, never a 0. */
+function seriesPoints<T extends { date: string | number }>(
+  rows: T[],
+  pick: (row: T) => unknown,
+): Array<{ date: number; value: number }> {
+  const out: Array<{ date: number; value: number }> = [];
+  for (const row of rows) {
+    const value = pick(row);
+    const date = Number(row.date);
+    if (typeof value === "number" && Number.isFinite(value) && Number.isFinite(date)) out.push({ date, value });
+  }
+  return out;
+}
+
 function section<T>(
   data: T | null,
   fetchedAt: string,
@@ -144,8 +180,8 @@ function section<T>(
   };
 }
 
-function merklProtocolId(id: string | undefined): ProtocolId | "unknown" {
-  const v = (id ?? "").toLowerCase();
+function merklProtocolId(id: unknown): ProtocolId | "unknown" {
+  const v = (typeof id === "string" ? id : "").toLowerCase();
   if (v.includes("fluid")) return "fluid";
   if (v.includes("navi")) return "navi";
   if (v.includes("suilend")) return "suilend";
@@ -348,17 +384,11 @@ export function buildDashboardPayload(
             { reason: "DEX 7d change unavailable" },
           ),
           series: {
-            stablecoin_supply: stables.slice(-120).map((p) => ({
-              date: Number(p.date),
-              value: p.totalCirculatingUSD?.peggedUSD ?? 0,
-            })),
+            stablecoin_supply: seriesPoints(stables.slice(-120), (p) => p.totalCirculatingUSD?.peggedUSD),
             net_bridge_flow: [],
             chain_tvl: hist.slice(-120).map((p) => ({ date: p.date, value: p.tvl })),
             sui_price: [],
-            bridged_stablecoin: stables.slice(-120).map((p) => ({
-              date: Number(p.date),
-              value: p.totalBridgedToUSD?.peggedUSD ?? 0,
-            })),
+            bridged_stablecoin: seriesPoints(stables.slice(-120), (p) => p.totalBridgedToUSD?.peggedUSD),
           },
         };
 
@@ -372,7 +402,8 @@ export function buildDashboardPayload(
       : [];
   const fluidUsdcOpp = merklOpps.find(
     (o) =>
-      (o.protocol?.id ?? "").toLowerCase() === "fluid" &&
+      merklProtocolId(o.protocol?.id) === "fluid" &&
+      typeof o.name === "string" &&
       /usdc/i.test(o.name),
   );
   const merklFluidApr =
@@ -382,7 +413,7 @@ export function buildDashboardPayload(
 
   const campaigns: SubsidyCampaign[] = [];
   if (bundle.merklCampaigns.ok) {
-    for (const camp of merklCamps) {
+    for (const [campIndex, camp] of merklCamps.entries()) {
       const opp = merklOpps.find((o) => o.id === camp.opportunityId);
       const protocol_id = merklProtocolId(opp?.protocol?.id ?? camp.type);
       const decimals =
@@ -398,28 +429,39 @@ export function buildDashboardPayload(
           : typeof camp.dailyRewards === "number"
             ? camp.dailyRewards
             : breakdown?.value ?? null;
-      const endIso = new Date(camp.endTimestamp * 1000).toISOString();
-      const startIso = new Date(camp.startTimestamp * 1000).toISOString();
-      const daysLeft = Math.floor((camp.endTimestamp * 1000 - Date.now()) / 86400000);
+      const campaignId = stringOrNull(camp.campaignId) ?? `merkl-campaign-${campIndex}`;
+      // Malformed timestamps must never reach Date#toISOString (RangeError → 500).
+      const endIso = unixSecondsToIso(camp.endTimestamp);
+      const startIso = unixSecondsToIso(camp.startTimestamp);
+      const daysLeft =
+        endIso === null ? null : Math.floor((Date.parse(endIso) - Date.now()) / 86400000);
+      if (endIso === null) {
+        warningsSubs.push(
+          `Merkl campaign ${campaignId.slice(0, 10)}: end timestamp malformed; expiry and remaining budget are unavailable`,
+        );
+      }
       const remainingSui =
-        dailySui !== null && daysLeft > 0 ? dailySui * daysLeft : daysLeft <= 0 ? 0 : null;
+        daysLeft === null ? null : dailySui !== null && daysLeft > 0 ? dailySui * daysLeft : daysLeft <= 0 ? 0 : null;
       const rewardPrice = camp.rewardToken?.price ?? breakdown?.token?.price ?? price;
       const incentiveApr = typeof opp?.apr === "number" ? opp.apr : camp.apr ?? null;
-      const target = camp.params?.symbolUnderlyingToken ?? camp.params?.symbolTargetToken ?? "—";
+      const target =
+        stringOrNull(camp.params?.symbolUnderlyingToken) ?? stringOrNull(camp.params?.symbolTargetToken) ?? "—";
       campaigns.push({
-        campaign_id: camp.campaignId,
+        campaign_id: campaignId,
         protocol_id,
         source: "merkl",
-        name: opp?.name ?? (camp.type === "FLUID_SUI_LENDING" ? "Fluid USDC lending" : "Merkl campaign"),
+        name: stringOrNull(opp?.name) ?? (camp.type === "FLUID_SUI_LENDING" ? "Fluid USDC lending" : "Merkl campaign"),
         target_pool: target,
         side:
           camp.params?.distributionMethodParameters?.distributionSettings?.side === "borrow"
             ? "borrow"
             : "supply",
-        status: daysLeft > 0 ? "active" : "ended",
+        status: daysLeft === null ? "unknown" : daysLeft > 0 ? "active" : "ended",
         start_utc: startIso,
         end_utc: endIso,
-        days_remaining: metric(daysLeft, "days", "live", "merkl", fetchedAt),
+        days_remaining: metric(daysLeft, "days", "live", "merkl", fetchedAt, {
+          reason: "Campaign end timestamp malformed",
+        }),
         daily_burn_sui: metric(dailySui, "sui", dailySui === null ? "unavailable" : "live", "merkl", fetchedAt, {
           reason: "Daily SUI burn missing from rewardsRecord",
         }),
@@ -569,9 +611,8 @@ export function buildDashboardPayload(
           : supplied === 0 && borrowed === 0
             ? 0
             : null;
-      const base = pool.supplyIncentiveApyInfo?.vaultApr
-        ? Number(pool.supplyIncentiveApyInfo.vaultApr)
-        : null;
+      // A reported 0% vault APR is a real value, not a missing one.
+      const base = finiteOrNull(pool.supplyIncentiveApyInfo?.vaultApr);
       const staking = pool.supplyIncentiveApyInfo?.stakingYieldApy
         ? Number(pool.supplyIncentiveApyInfo.stakingYieldApy)
         : 0;
@@ -580,9 +621,7 @@ export function buildDashboardPayload(
         incentiveRaw === undefined || incentiveRaw === null || incentiveRaw === ""
           ? null
           : Number(incentiveRaw);
-      const reportedTotal = pool.supplyIncentiveApyInfo?.apy
-        ? Number(pool.supplyIncentiveApyInfo.apy)
-        : null;
+      const reportedTotal = finiteOrNull(pool.supplyIncentiveApyInfo?.apy);
       const reportedUnderlying = pool.supplyIncentiveApyInfo?.underlyingApy
         ? Number(pool.supplyIncentiveApyInfo.underlyingApy)
         : null;
@@ -690,9 +729,7 @@ export function buildDashboardPayload(
           reason: "NAVI total supply APY unavailable",
         }),
         base_borrow_apy_pct: metric(
-          pool.borrowIncentiveApyInfo?.vaultApr
-            ? Number(pool.borrowIncentiveApyInfo.vaultApr)
-            : null,
+          finiteOrNull(pool.borrowIncentiveApyInfo?.vaultApr),
           "pct",
           "live",
           "navi_mcp",
@@ -700,13 +737,12 @@ export function buildDashboardPayload(
           { reason: "NAVI borrow APY unavailable" },
         ),
         incentive_borrow_apy_pct: metric(
-          pool.borrowIncentiveApyInfo?.boostedApr
-            ? Number(pool.borrowIncentiveApyInfo.boostedApr)
-            : 0,
+          finiteOrNull(pool.borrowIncentiveApyInfo?.boostedApr),
           "pct",
           "live",
           "navi_mcp",
           fetchedAt,
+          { reason: "NAVI borrow incentive APY not reported" },
         ),
         subsidy_usd_per_day: unavailable("usd", "merkl", "No live NAVI Merkl campaign", fetchedAt),
         users: {
@@ -1127,10 +1163,14 @@ export function buildDashboardPayload(
         const p = bundle.protocols[sp.slug];
         const llama = p?.ok ? llamaCurrent(p.data, "Sui") : null;
         const s = p?.ok ? llamaSeries(p.data, "Sui") : [];
-        const voloVaultNative =
+        // An empty vault list or one with no usable totals is Unavailable, never a live $0.
+        const voloStaked =
           sp.id === "volo_vault" && bundle.voloVaults.ok
-            ? bundle.voloVaults.data.data.reduce((sum, row) => sum + (row.totalStakedUsd ?? 0), 0)
-            : null;
+            ? bundle.voloVaults.data.data
+                .map((row) => row.totalStakedUsd)
+                .filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+            : [];
+        const voloVaultNative = voloStaked.length ? voloStaked.reduce((sum, v) => sum + v, 0) : null;
         const native = sp.id === "navi_lending" ? nativeTvl : voloVaultNative;
         const shown = native ?? llama;
         return {
@@ -1197,6 +1237,11 @@ export function buildDashboardPayload(
   if (missingTvl) {
     warningsProtocols.push("One or more protocol TVLs are missing; market shares are unavailable and were not renormalized");
   }
+  // Shares use the fixed 4-protocol denominator; a missing protocol is never renormalized away.
+  const missingRevenue = protocolRows.some((r) => r.revenue_30d_usd.value === null);
+  if (missingRevenue) {
+    warningsProtocols.push("One or more protocol revenues are missing; revenue shares are unavailable and were not renormalized");
+  }
   const tvlSum = protocolRows.reduce((a, r) => a + (r.tvl_usd.value ?? 0), 0);
   const borrowSum = protocolRows.reduce((a, r) => a + (r.borrows_usd.value ?? 0), 0);
   const revSum = protocolRows.reduce((a, r) => a + (r.revenue_30d_usd.value ?? 0), 0);
@@ -1231,7 +1276,14 @@ export function buildDashboardPayload(
         { method: "Share of 4-protocol borrow total" },
       );
     }
-    if (row.revenue_30d_usd.value !== null && revSum > 0) {
+    if (missingRevenue) {
+      row.revenue_share_pct = unavailable(
+        "pct",
+        "derived",
+        "Revenue share unavailable because one or more protocol revenues are missing",
+        fetchedAt,
+      );
+    } else if (row.revenue_30d_usd.value !== null && revSum > 0) {
       row.revenue_share_pct = metric(
         (row.revenue_30d_usd.value / revSum) * 100,
         "pct",
@@ -1274,6 +1326,7 @@ export function buildDashboardPayload(
     competitorCampaigns.length === 0
       ? null
       : Math.min(...competitorCampaigns.map((c) => c.days_remaining.value ?? Infinity));
+
 
   const competitorPools = pools.filter((p) => p.protocol_id !== "navi");
   let depWeight = 0;
@@ -1350,7 +1403,9 @@ export function buildDashboardPayload(
       : peerRatios.length % 2
         ? peerRatios[(peerRatios.length - 1) / 2]
         : (peerRatios[peerRatios.length / 2 - 1] + peerRatios[peerRatios.length / 2]) / 2;
-  const competitorRatioMax = peerRatios.length ? Math.max(...peerRatios) : subsidyByProtocol.fluid.confirmed ? 0 : null;
+  // No competitor with a finite positive ratio means the metric is unknown, not 0.
+  const positivePeerRatios = peerRatios.filter((v) => Number.isFinite(v) && v > 0);
+  const competitorRatioMax = positivePeerRatios.length ? Math.max(...positivePeerRatios) : null;
 
   const decisionInputs: DecisionInputs = {
     stablecoin30dPct: macro?.stablecoin_30d_pct ?? unavailable("pct", "defillama", "macro unavailable"),
@@ -1382,7 +1437,10 @@ export function buildDashboardPayload(
       competitorRatioMax === null ? "unavailable" : "estimated",
       "derived",
       fetchedAt,
-      { method: "Max competitor subsidy $/day ÷ revenue $/day" },
+      {
+        method: "Max competitor subsidy $/day ÷ revenue $/day",
+        reason: "No competitor has a finite positive subsidy-to-revenue ratio",
+      },
     ),
     naviCoreUtilizationPct: metric(
       utilW > 0 ? utilS / utilW : null,
@@ -1510,7 +1568,7 @@ export function buildDashboardPayload(
       ),
     },
     decision_engine: decision,
-    war_room: buildWarRoom(campaigns, pools),
+    war_room: buildWarRoom(campaigns, pools, fetchedAt),
     strategy_inputs: {
       navi_tvl_usd: protocolRows.find((p) => p.id === "navi")?.tvl_usd.value ?? null,
       navi_tvl_share_pct: protocolRows.find((p) => p.id === "navi")?.tvl_share_pct.value ?? null,
@@ -1533,14 +1591,59 @@ export function buildDashboardPayload(
   });
 }
 
-function buildWarRoom(campaigns: SubsidyCampaign[], pools: PoolRow[]) {
+/**
+ * NAVI's estimated native incentive spend per day, from NAVI pool rows only:
+ * Σ supplied USD × supply incentive APY ÷ 100 ÷ 365 over pools where both inputs exist.
+ * Unavailable when no pool has both inputs; stale when any contributing pool is stale.
+ */
+export function computeNaviNativeDailyIncentive(pools: PoolRow[] | null | undefined, asOf: string | null): Metric {
+  const method =
+    "Σ NAVI pool gross supplied USD × supply incentive APY ÷ 100 ÷ 365 (pools with both values; estimate, not a reported budget)";
+  let sum = 0;
+  let contributing = 0;
+  let stale = false;
+  for (const pool of pools ?? []) {
+    if (pool.protocol_id !== "navi") continue;
+    const supplied = pool.supplied_usd.value;
+    const apy = pool.incentive_supply_apy_pct.value;
+    if (supplied === null || apy === null || !Number.isFinite(supplied) || !Number.isFinite(apy)) continue;
+    sum += (supplied * apy) / 100 / 365;
+    contributing += 1;
+    if (pool.supplied_usd.provenance === "stale" || pool.incentive_supply_apy_pct.provenance === "stale") {
+      stale = true;
+    }
+  }
+  if (contributing === 0) {
+    return unavailable(
+      "usd",
+      "derived",
+      "No NAVI pool reports both gross supplied USD and supply incentive APY",
+      asOf,
+    );
+  }
+  return metric(sum, "usd", stale ? "stale" : "estimated", "derived", asOf, { method });
+}
+
+/** Recompute pool-derived War Room metrics after last-good restores change pool provenance. */
+export function refreshPoolDerivedMetrics(payload: DashboardPayload): DashboardPayload {
+  if (payload.war_room) {
+    payload.war_room.navi_native_daily_incentive_usd = computeNaviNativeDailyIncentive(
+      payload.sections.pools.data,
+      payload.sections.pools.fetchedAt,
+    );
+  }
+  return payload;
+}
+
+function buildWarRoom(campaigns: SubsidyCampaign[], pools: PoolRow[], fetchedAt: string) {
   const fluid = campaigns.find((c) => c.protocol_id === "fluid" && c.status === "active");
   const confirm = confirmFluidMerklCampaign({
     amount: fluid?.total_budget_sui.value ?? null,
     decimals: 0,
-    endTimestamp: fluid ? Math.floor(Date.parse(fluid.end_utc) / 1000) : null,
+    endTimestamp: fluid?.end_utc ? Math.floor(Date.parse(fluid.end_utc) / 1000) : null,
   });
   return {
+    navi_native_daily_incentive_usd: computeNaviNativeDailyIncentive(pools, fetchedAt),
     fluid_merkl: {
       budget_sui: confirm.budget_sui,
       end_utc: confirm.end_utc,
@@ -1548,7 +1651,7 @@ function buildWarRoom(campaigns: SubsidyCampaign[], pools: PoolRow[]) {
       note: confirm.note,
     },
     cliffs: campaigns
-      .filter((c) => c.status === "active")
+      .filter((c): c is SubsidyCampaign & { end_utc: string } => c.status === "active" && c.end_utc !== null)
       .map((c) => {
         const pool = pools.find(
           (p) =>
@@ -1596,8 +1699,22 @@ function scanningReason(snapshot: UserIndexSnapshot): string {
   return snapshot.error ?? "On-chain user index unavailable";
 }
 
+/**
+ * True when user data is being served through an outage: the users section was
+ * already degraded (a user source failed or was restored from last-good) or the
+ * last index scan errored and the snapshot is a retained older one.
+ */
+function userIndexOutage(payload: DashboardPayload, snapshot: UserIndexSnapshot): boolean {
+  const status = payload.sections.users.status;
+  return status === "degraded" || status === "error" || Boolean(snapshot.error);
+}
+
 export function applyUserIndex(payload: DashboardPayload): DashboardPayload {
   const snapshot = getUserIndexSnapshot();
+  const outage = userIndexOutage(payload, snapshot);
+  // During an outage an index-derived value must not be promoted back to "live".
+  const prov = (p: Provenance): Provenance => (outage && (p === "live" || p === "estimated") ? "stale" : p);
+  const badge = (p: Provenance, label: string): string => (outage && (p === "live" || p === "estimated") ? "Stale" : label);
   const users = payload.sections.users.data;
   if (users) {
     users.onchain_index = {
@@ -1616,7 +1733,7 @@ export function applyUserIndex(payload: DashboardPayload): DashboardPayload {
     if (users.fluid_users?.provenance !== "stale") users.fluid_users = metric(
       fluid.unique_users,
       "count",
-      coverageProvenance(fluid.coverage, fluid.fetched_at),
+      prov(coverageProvenance(fluid.coverage, fluid.fetched_at)),
       "sui_rpc",
       fluid.fetched_at,
       {
@@ -1627,7 +1744,7 @@ export function applyUserIndex(payload: DashboardPayload): DashboardPayload {
     if (users.current_users?.provenance !== "stale") users.current_users = metric(
       current.unique_users,
       "count",
-      coverageProvenance(current.coverage, current.fetched_at),
+      prov(coverageProvenance(current.coverage, current.fetched_at)),
       "sui_rpc",
       current.fetched_at,
       {
@@ -1646,10 +1763,11 @@ export function applyUserIndex(payload: DashboardPayload): DashboardPayload {
       const coverage = agg.coverage === "unavailable" && (snapshot.status === "scanning" || snapshot.status === "idle")
         ? "scanning"
         : agg.coverage;
+      const rowProvenance = coverageProvenance(coverage === "scanning" ? "unavailable" : coverage, agg.fetched_at);
       row.users = {
         value: agg.unique_users,
         kind: agg.unique_users === null ? null : "unique",
-        provenance: coverageProvenance(coverage === "scanning" ? "unavailable" : coverage, agg.fetched_at),
+        provenance: prov(rowProvenance),
         source: "sui_rpc",
         method: agg.method || null,
         reason: agg.reason ?? (agg.unique_users === null ? scanningReason(snapshot) : null),
@@ -1657,7 +1775,7 @@ export function applyUserIndex(payload: DashboardPayload): DashboardPayload {
           row.id === "fluid"
             ? "Unique vault position owners (Partial)"
             : "Unique wallets (on-chain)",
-        badge: coverageBadge(coverage),
+        badge: badge(rowProvenance, coverageBadge(coverage)),
       };
     }
   }
@@ -1690,10 +1808,12 @@ export function applyUserIndex(payload: DashboardPayload): DashboardPayload {
         continue;
       }
       const supplierCoverage = hit.supplier_coverage;
+      const poolProvenance = coverageProvenance(supplierCoverage, snapshot.protocols[protocol].fetched_at);
+      const borrowerProvenance = coverageProvenance(hit.borrower_coverage, snapshot.protocols[protocol].fetched_at);
       pool.users = {
         value: hit.suppliers,
         kind: hit.suppliers === null ? null : "unique",
-        provenance: coverageProvenance(supplierCoverage, snapshot.protocols[protocol].fetched_at),
+        provenance: prov(poolProvenance),
         source: "sui_rpc",
         method:
           protocol === "fluid"
@@ -1706,10 +1826,12 @@ export function applyUserIndex(payload: DashboardPayload): DashboardPayload {
             : `Unique suppliers · borrowers ${hit.borrowers.toLocaleString("en-US")}`,
         borrowers: hit.borrowers,
         borrower_reason: hit.borrower_reason,
-        badge:
+        badge: badge(
+          supplierCoverage === "unavailable" ? borrowerProvenance : poolProvenance,
           supplierCoverage === "unavailable" && hit.borrower_coverage === "complete"
             ? "Partial"
             : coverageBadge(supplierCoverage === "unavailable" ? hit.borrower_coverage : supplierCoverage),
+        ),
       };
     }
   }

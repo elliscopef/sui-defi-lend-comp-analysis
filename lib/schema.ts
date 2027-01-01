@@ -73,6 +73,133 @@ export const voloVaultsSchema = z.object({
   ),
 }).passthrough();
 
+const optionalNumber = z.number().nullable().optional();
+
+/** DefiLlama overview totals (DEX volume). Missing totals stay Unavailable downstream. */
+export const dexsSchema = z
+  .object({
+    total24h: optionalNumber,
+    total7d: optionalNumber,
+    change_7d: optionalNumber,
+  })
+  .passthrough();
+
+export const bridgeAggregatorsSchema = z
+  .object({
+    total24h: optionalNumber,
+    total7d: optionalNumber,
+    total30d: optionalNumber,
+  })
+  .passthrough();
+
+export const suiPriceSchema = z
+  .object({
+    coins: z.record(
+      z.string(),
+      z.object({ price: z.number(), timestamp: optionalNumber }).passthrough(),
+    ),
+  })
+  .passthrough();
+
+export const suiPctSchema = z
+  .object({
+    coins: z.record(z.string(), z.number().nullable()),
+  })
+  .passthrough();
+
+const wormholeVolume = z.union([z.string(), z.number()]).nullable().optional();
+
+export const wormholeSchema = z
+  .object({
+    txs: z
+      .array(
+        z
+          .object({
+            chain: optionalNumber,
+            volume: wormholeVolume,
+            destinations: z
+              .array(z.object({ chain: optionalNumber, volume: wormholeVolume }).passthrough())
+              .nullable()
+              .optional(),
+          })
+          .passthrough(),
+      )
+      .nullable()
+      .optional(),
+  })
+  .passthrough();
+
+/** DefiLlama fees / revenue overview: a per-protocol list keyed by slug. */
+export const llamaOverviewSchema = z
+  .object({
+    protocols: z
+      .array(
+        z
+          .object({
+            slug: z.string().nullable().optional(),
+            total24h: optionalNumber,
+            total7d: optionalNumber,
+            total30d: optionalNumber,
+          })
+          .passthrough(),
+      )
+      .nullable()
+      .optional(),
+  })
+  .passthrough();
+
+export const feesSchema = llamaOverviewSchema;
+export const revenueSchema = llamaOverviewSchema;
+
+/**
+ * Sui GraphQL envelope. `data` must be an object; the dynamic-field node list,
+ * when present, must be an array of objects so per-pool iteration cannot throw.
+ */
+export const graphqlResponseSchema = z
+  .object({
+    data: z
+      .object({
+        address: z
+          .object({
+            dynamicFields: z
+              .object({
+                nodes: z
+                  .array(
+                    z
+                      .object({
+                        value: z
+                          .object({ json: z.record(z.string(), z.unknown()).nullable().optional() })
+                          .passthrough()
+                          .nullable()
+                          .optional(),
+                      })
+                      .passthrough(),
+                  )
+                  .nullable()
+                  .optional(),
+              })
+              .passthrough()
+              .nullable()
+              .optional(),
+          })
+          .passthrough()
+          .nullable()
+          .optional(),
+      })
+      .passthrough(),
+  })
+  .passthrough();
+
+/** coins.llama.fi/prices/current: a coin with no usable price is skipped, not a failure. */
+export const coinPricesResponseSchema = z
+  .object({
+    coins: z
+      .record(z.string(), z.object({ price: z.number().nullable().optional() }).passthrough().nullable())
+      .nullable()
+      .optional(),
+  })
+  .passthrough();
+
 export function validateOrFail<T>(
   schema: z.ZodType<T>,
   value: unknown,

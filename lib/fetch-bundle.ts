@@ -12,15 +12,23 @@ import {
 } from "./adapters/onchain-pools";
 import { beginRefreshProgress, finishRefreshProgress, tickRefreshProgress } from "./refresh-progress";
 import {
+  bridgeAggregatorsSchema,
   chainsSchema,
+  dexsSchema,
+  feesSchema,
+  graphqlResponseSchema,
   historicalChainTvlSchema,
   llamaProtocolSchema,
   merklListSchema,
   naviPoolsSchema,
   naviStatsSchema,
+  revenueSchema,
   stablecoinsSchema,
+  suiPctSchema,
+  suiPriceSchema,
   validateOrFail,
   voloVaultsSchema,
+  wormholeSchema,
   yieldsSchema,
 } from "./schema";
 
@@ -207,7 +215,7 @@ export interface FetchBundle {
   voloVaults: FetchResult<{ data: Array<{ totalStakedUsd?: number | null }> }>;
 }
 
-function validateResult<T>(
+export function validateResult<T>(
   result: FetchResult<T>,
   schema: Parameters<typeof validateOrFail>[0],
   label: string,
@@ -361,23 +369,23 @@ export async function fetchAllSources(): Promise<FetchBundle> {
     chains: validateResult(chains, chainsSchema, "chains"),
     historicalChainTvl: validateResult(historicalChainTvl, historicalChainTvlSchema, "historicalChainTvl"),
     stablecoins: validateResult(stablecoins, stablecoinsSchema, "stablecoins"),
-    dexs,
-    suiPrice,
-    suiPct1d,
-    suiPct7d,
-    wormhole7d,
-    wormhole30d,
-    bridgeAggregators,
+    dexs: validateResult(dexs, dexsSchema, "dexs"),
+    suiPrice: validateResult(suiPrice, suiPriceSchema, "sui price"),
+    suiPct1d: validateResult(suiPct1d, suiPctSchema, "sui 24h change"),
+    suiPct7d: validateResult(suiPct7d, suiPctSchema, "sui 7d change"),
+    wormhole7d: validateResult(wormhole7d, wormholeSchema, "wormhole 7d"),
+    wormhole30d: validateResult(wormhole30d, wormholeSchema, "wormhole 30d"),
+    bridgeAggregators: validateResult(bridgeAggregators, bridgeAggregatorsSchema, "bridge aggregators"),
     protocols,
-    fees,
-    revenue,
+    fees: validateResult(fees, feesSchema, "fees"),
+    revenue: validateResult(revenue, revenueSchema, "revenue"),
     yields: validateResult(yields, yieldsSchema, "yields"),
     merklOpportunities: validateResult(merklOpportunities, merklListSchema, "merkl opportunities"),
     merklCampaigns: validateResult(merklCampaigns, merklListSchema, "merkl campaigns"),
     naviPools: validateResult(naviPools, naviPoolsSchema, "navi pools"),
     naviStats: validateResult(naviStats, naviStatsSchema, "navi stats"),
-    graphqlUsers,
-    graphqlPools,
+    graphqlUsers: validateResult(graphqlUsers, graphqlResponseSchema, "graphql users"),
+    graphqlPools: validateResult(graphqlPools, graphqlResponseSchema, "graphql pools"),
     onchainPools,
     voloVaults: validateResult(voloVaults, voloVaultsSchema, "volo vaults"),
     coinPrices: await wrap(
@@ -407,14 +415,6 @@ export async function fetchAllSources(): Promise<FetchBundle> {
           return {
             ok: false as const,
             error: "Coin price lookup returned no prices",
-            latencyMs: 0,
-            status: 200,
-          };
-        }
-        if (priced.length < requested.length) {
-          return {
-            ok: true as const,
-            data: prices,
             latencyMs: 0,
             status: 200,
           };

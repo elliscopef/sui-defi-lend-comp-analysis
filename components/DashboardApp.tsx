@@ -1,5 +1,10 @@
 "use client";
 
+// Macro series are capped at the latest 120 daily points, so the longest honest window is 120D.
+type Timeframe = "7D" | "30D" | "90D" | "120D";
+const TIMEFRAMES: readonly Timeframe[] = ["7D", "30D", "90D", "120D"];
+const TIMEFRAME_DAYS: Record<Timeframe, number> = { "7D": 7, "30D": 30, "90D": 90, "120D": 120 };
+
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -23,6 +28,7 @@ import { countdownParts, formatEt, formatEtDate } from "@/lib/time";
 import {
   buildStrategyComparison,
   DEFAULT_STRATEGY_ASSUMPTIONS,
+  sanitizeAssumptionNumber,
   type StrategyAssumptions,
 } from "@/lib/strategy";
 import type {
@@ -31,6 +37,7 @@ import type {
   PoolRow,
   ProtocolId,
   ProtocolRow,
+  SubsidyCampaign,
 } from "@/lib/types";
 
 type View = "pulse" | "macro" | "subsidies" | "pools" | "strategy" | "methodology";
@@ -77,7 +84,7 @@ export function DashboardApp({ view }: { view: View }) {
   const [toast, setToast] = useState<string | null>(null);
   const [privacy, setPrivacy] = useState(false);
   const [healthOpen, setHealthOpen] = useState(false);
-  const [timeframe, setTimeframe] = useState<"7D" | "30D" | "90D" | "YTD">("30D");
+  const [timeframe, setTimeframe] = useState<Timeframe>("30D");
   const [now, setNow] = useState(Date.now());
   const [dim, setDim] = useState(false);
 
@@ -236,24 +243,24 @@ export function DashboardApp({ view }: { view: View }) {
             >
               {refreshLabel}
             </button>
-            <div className="hidden items-center gap-1 md:flex">
-              {(["7D", "30D", "90D", "YTD"] as const).map((tf) => (
-                <button
-                  key={tf}
-                  type="button"
-                  disabled={view !== "macro" && view !== "subsidies"}
-                  onClick={() => setTimeframe(tf)}
-                  aria-label={`Show ${tf} timeframe`}
-                  aria-pressed={timeframe === tf}
-                  className={`num rounded-md px-2 py-1 text-[11px] ${
-                    timeframe === tf ? "bg-[var(--mint-wash)] text-[var(--deep-teal)]" : "text-[var(--ink-muted)]"
-                  } disabled:opacity-40`}
-                  title={view !== "macro" && view !== "subsidies" ? "Timeframe applies to historical charts" : undefined}
-                >
-                  {tf}
-                </button>
-              ))}
-            </div>
+            {view === "macro" ? (
+              <div className="hidden items-center gap-1 md:flex" role="group" aria-label="Chart timeframe">
+                {TIMEFRAMES.map((tf) => (
+                  <button
+                    key={tf}
+                    type="button"
+                    onClick={() => setTimeframe(tf)}
+                    aria-label={`Show ${tf} timeframe`}
+                    aria-pressed={timeframe === tf}
+                    className={`num rounded-md px-2 py-1 text-[11px] ${
+                      timeframe === tf ? "bg-[var(--mint-wash)] text-[var(--deep-teal)]" : "text-[var(--ink-muted)]"
+                    }`}
+                  >
+                    {tf}
+                  </button>
+                ))}
+              </div>
+            ) : null}
             <button
               type="button"
               onClick={() => {
@@ -390,7 +397,8 @@ function PulseView({
   const macro = payload.sections.macro.data;
   const protocols = payload.sections.protocols.data ?? [];
   const campaigns = (payload.sections.subsidies.data ?? [])
-    .filter((c) => c.protocol_id !== "navi" && c.status === "active")
+    .filter(isActiveCampaign)
+    .filter((c) => c.protocol_id !== "navi")
     .sort((a, b) => (a.days_remaining.value ?? 999) - (b.days_remaining.value ?? 999))
     .slice(0, 3);
   const posture = POSTURE_LABEL[engine.posture] ?? engine.posture;
@@ -573,6 +581,11 @@ function PulseView({
   );
 }
 
+/** Active campaigns always carry a valid end time; campaigns with a malformed one are status "unknown". */
+function isActiveCampaign(c: SubsidyCampaign): c is SubsidyCampaign & { end_utc: string } {
+  return c.status === "active" && c.end_utc !== null;
+}
+
 function Kpi({
   title,
   metric,
@@ -734,11 +747,11 @@ function MacroView({
 }: {
   payload: DashboardPayload;
   privacy: boolean;
-  timeframe: "7D" | "30D" | "90D" | "YTD";
+  timeframe: Timeframe;
 }) {
   const macro = payload.sections.macro.data;
   const protocols = payload.sections.protocols.data ?? [];
-  const days = timeframe === "7D" ? 7 : timeframe === "30D" ? 30 : timeframe === "90D" ? 90 : 365;
+  const days = TIMEFRAME_DAYS[timeframe];
   const cutoff = Date.now() / 1000 - days * 86400;
   const tvlSeries = (macro?.series.chain_tvl ?? []).filter((p) => p.date >= cutoff);
   const stableSeries = (macro?.series.stablecoin_supply ?? []).filter((p) => p.date >= cutoff);
@@ -919,14 +932,16 @@ function SubsidyView({
   privacy: boolean;
   now: number;
 }) {
+  const subsidiesLoaded = payload.sections.subsidies.data !== null;
   const campaigns = payload.sections.subsidies.data ?? [];
   const protocols = payload.sections.protocols.data ?? [];
   const pools = payload.sections.pools.data ?? [];
-  const active = campaigns.filter((c) => c.status === "active");
+  const active = campaigns.filter(isActiveCampaign);
   const ended = campaigns.filter((c) => c.status === "ended");
   const totalUsd = active.reduce((a, c) => a + (c.daily_burn_usd.value ?? 0), 0);
   const totalSui = active.reduce((a, c) => a + (c.daily_burn_sui.value ?? 0), 0);
   const naviUsd = active.filter((c) => c.protocol_id === "navi").reduce((a, c) => a + (c.daily_burn_usd.value ?? 0), 0);
+  const naviNative = payload.war_room?.navi_native_daily_incentive_usd;
   const competitor = active
     .filter((c) => c.protocol_id !== "navi")
     .sort((a, b) => (a.days_remaining.value ?? 999) - (b.days_remaining.value ?? 999))[0];
@@ -950,16 +965,42 @@ function SubsidyView({
 
   return (
     <div className="flex flex-col gap-8">
-      <section className="grid gap-4 md:grid-cols-4">
+      <section className="grid gap-4 md:grid-cols-2 lg:grid-cols-5">
         <div className="card">
-          <div className="micro">Total active subsidies</div>
-          <div className="num mt-2 text-[22px]">{privacy ? "••••" : `${formatUsd(totalUsd)}/day`}</div>
-          <div className="num text-[12px] text-[var(--ink-muted)]">{privacy ? "••••" : `${totalSui.toFixed(2)} SUI/day`}</div>
+          <div className="micro">Total active Merkl subsidies</div>
+          {subsidiesLoaded ? (
+            <>
+              <div className="num mt-2 text-[22px]">{privacy ? "••••" : `${formatUsd(totalUsd)}/day`}</div>
+              <div className="num text-[12px] text-[var(--ink-muted)]">
+                {privacy ? "••••" : `${totalSui.toFixed(2)} SUI/day`}
+              </div>
+            </>
+          ) : (
+            <div className="mt-2 flex flex-col items-start gap-1 text-[22px]">
+              <span className="num">—</span>
+              <ProvenancePill provenance="unavailable" title="Merkl campaigns unavailable" />
+            </div>
+          )}
         </div>
         <div className="card">
-          <div className="micro">NAVI share of subsidies</div>
+          <div className="micro">NAVI est. native incentives</div>
+          <div className="mt-2 flex flex-col items-start gap-1 text-[22px]">
+            <span className="num">
+              {naviNative?.value == null ? "—" : privacy ? "••••" : `${formatUsd(naviNative.value)}/day`}
+            </span>
+            <ProvenancePill
+              provenance={naviNative?.value == null ? "unavailable" : naviNative.provenance}
+              title={naviNative?.method ?? naviNative?.reason}
+            />
+          </div>
+          <div className="mt-1 text-[12px] text-[var(--ink-muted)]">
+            Σ NAVI pool supplied × incentive APY ÷ 365
+          </div>
+        </div>
+        <div className="card">
+          <div className="micro">NAVI share of Merkl subsidies</div>
           <div className="num mt-2 text-[22px]">
-            {totalUsd > 0 ? `${((naviUsd / totalUsd) * 100).toFixed(1)}%` : "0.00%"}
+            {totalUsd > 0 ? `${((naviUsd / totalUsd) * 100).toFixed(1)}%` : "—"}
           </div>
         </div>
         <div className="card">
@@ -974,7 +1015,7 @@ function SubsidyView({
               </div>
             </>
           ) : (
-            <div className="mt-2">—</div>
+            <div className="num mt-2 text-[22px]">—</div>
           )}
         </div>
         <div className="card">
@@ -982,7 +1023,7 @@ function SubsidyView({
           <div className="num mt-2 text-[22px]">
             {ratios[0] ? `${ratios[0].ratio!.toFixed(1)}×` : "—"}
           </div>
-          <div className="text-[12px]">{ratios[0]?.name ?? "Unavailable"}</div>
+          <div className="text-[12px] text-[var(--ink-muted)]">{ratios[0]?.name ?? "Unavailable"}</div>
         </div>
       </section>
 
@@ -1073,11 +1114,16 @@ function SubsidyView({
         </p>
         <div className="mt-2 text-[12px] text-[var(--ink-muted)]">
           Live budget{" "}
-          {payload.war_room?.fluid_merkl.budget_sui == null
-            ? "—"
-            : `${payload.war_room.fluid_merkl.budget_sui.toLocaleString("en-US")} SUI`}
+          <span className="num">
+            {payload.war_room?.fluid_merkl.budget_sui == null
+              ? "—"
+              : `${payload.war_room.fluid_merkl.budget_sui.toLocaleString("en-US")} SUI`}
+          </span>
           {" · "}
-          End {payload.war_room?.fluid_merkl.end_utc ? formatEt(payload.war_room.fluid_merkl.end_utc) : "—"}
+          End{" "}
+          <span className="num">
+            {payload.war_room?.fluid_merkl.end_utc ? formatEt(payload.war_room.fluid_merkl.end_utc) : "—"}
+          </span>
           {payload.war_room?.fluid_merkl.mismatch ? " · mismatch flagged" : ""}
         </div>
       </section>
@@ -1536,12 +1582,25 @@ function MethodologyView({ payload }: { payload: DashboardPayload }) {
         </p>
         <p className="mt-3">
           Strategy view estimates are labelled as estimates. Cost = editable daily budget × horizon days. TVL effect
-          uses the on-screen elasticity assumption and is never presented as a live forecast.
+          uses the on-screen elasticity assumption and is never presented as a live forecast. Share change holds
+          competitor TVL flat and lets the market total grow with NAVI: new share = s(1+g) ÷ (1+s·g).
+        </p>
+        <p className="mt-3">
+          TVL, borrow, and revenue shares use a fixed 4-protocol denominator; if any protocol&apos;s input is
+          missing the share is Unavailable for every protocol rather than renormalized. NAVI estimated native
+          incentives = Σ NAVI pool gross supplied USD × supply incentive APY ÷ 100 ÷ 365 over pools reporting both
+          values; it is an estimate from pool rows, not a reported budget. Competitor coin prices fall back per
+          coin: only rows priced with a last-good price are marked Stale. Macro charts hold the latest 120 daily
+          points, so the longest timeframe is 120D.
         </p>
         <p className="mt-3">Change log: schema 2.0 · decision_engine.config_version {engine.config_version}.</p>
       </section>
     </div>
   );
+}
+
+function signed(value: number): string {
+  return `${value > 0 ? "+" : ""}${value.toFixed(2)}`;
 }
 
 function StrategyView({ payload, privacy }: { payload: DashboardPayload; privacy: boolean }) {
@@ -1580,8 +1639,11 @@ function StrategyView({ payload, privacy }: { payload: DashboardPayload; privacy
               <input
                 className="num mt-1 w-full rounded-lg border border-[var(--hairline)] px-3 py-2"
                 type="number"
+                min={0}
+                step="any"
+                inputMode="decimal"
                 value={assumptions[key]}
-                onChange={(e) => update(key, Number(e.target.value))}
+                onChange={(e) => update(key, sanitizeAssumptionNumber(e.target.value))}
               />
             </label>
           ))}
@@ -1609,24 +1671,39 @@ function StrategyView({ payload, privacy }: { payload: DashboardPayload; privacy
           <div key={scenario.id} className="card">
             <div className="micro">{scenario.name}</div>
             <div className="mt-3 space-y-2 text-[13px]">
-              <div>Daily budget {privacy ? "••••" : formatUsd(scenario.daily_budget_usd)}</div>
-              <div>Horizon cost {privacy ? "••••" : formatUsd(scenario.horizon_cost_usd)}</div>
+              <div>
+                Daily budget <span className="num">{privacy ? "••••" : formatUsd(scenario.daily_budget_usd)}</span>
+              </div>
+              <div>
+                Horizon cost <span className="num">{privacy ? "••••" : formatUsd(scenario.horizon_cost_usd)}</span>
+              </div>
               <div>Target pools {scenario.target_pools.join(", ") || "—"}</div>
-              <div>Target incentive APY {scenario.target_incentive_apy_pct.toFixed(2)}%</div>
+              <div>
+                Target incentive APY <span className="num">{scenario.target_incentive_apy_pct.toFixed(2)}%</span>
+              </div>
               <div>
                 Incentive delta{" "}
-                {scenario.incentive_apy_delta_pp == null ? "—" : `${scenario.incentive_apy_delta_pp.toFixed(2)} pp`}
+                <span className="num">
+                  {scenario.incentive_apy_delta_pp == null ? "—" : `${signed(scenario.incentive_apy_delta_pp)} pp`}
+                </span>
               </div>
               <div>
                 Estimated TVL change{" "}
-                {scenario.expected_tvl_change_pct == null ? "—" : `${scenario.expected_tvl_change_pct.toFixed(2)}%`}
+                <span className="num">
+                  {scenario.expected_tvl_change_pct == null ? "—" : `${signed(scenario.expected_tvl_change_pct)}%`}
+                </span>
               </div>
               <div>
-                Estimated TVL {scenario.expected_tvl_usd == null || privacy ? (privacy ? "••••" : "—") : formatUsd(scenario.expected_tvl_usd)}
+                Estimated TVL{" "}
+                <span className="num">
+                  {privacy ? "••••" : scenario.expected_tvl_usd == null ? "—" : formatUsd(scenario.expected_tvl_usd)}
+                </span>
               </div>
               <div>
                 Estimated share change{" "}
-                {scenario.expected_share_change_pp == null ? "—" : `${scenario.expected_share_change_pp.toFixed(2)} pp`}
+                <span className="num">
+                  {scenario.expected_share_change_pp == null ? "—" : `${signed(scenario.expected_share_change_pp)} pp`}
+                </span>
               </div>
             </div>
             <ul className="mt-3 list-disc pl-5 text-[12px] text-[var(--ink-muted)]">

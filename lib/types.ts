@@ -140,9 +140,10 @@ export interface SubsidyCampaign {
   name: string;
   target_pool: string;
   side: "supply" | "borrow";
-  status: "active" | "ended" | "upcoming";
-  start_utc: string;
-  end_utc: string;
+  /** "unknown" when the upstream end timestamp is malformed; such campaigns are listed but never counted as active. */
+  status: "active" | "ended" | "upcoming" | "unknown";
+  start_utc: string | null;
+  end_utc: string | null;
   days_remaining: Metric;
   daily_burn_sui: Metric;
   daily_burn_usd: Metric;
@@ -177,6 +178,7 @@ export interface PoolRow {
   asset_class: AssetClass;
   pool_label: string;
   pool_meta: string | null;
+  /** On-chain coin type used to price a competitor row; lets a per-coin price fallback mark only this row stale. */
   coin_type?: string | null;
   supplied_usd: Metric;
   borrows_usd: Metric;
@@ -286,6 +288,8 @@ export interface DashboardPayload {
   };
   decision_engine: DecisionEngine;
   war_room?: {
+    /** Σ NAVI pool supplied USD × supply incentive APY ÷ 100 ÷ 365. Estimate from pool rows, not a reported budget. */
+    navi_native_daily_incentive_usd?: Metric;
     fluid_merkl: {
       budget_sui: number | null;
       end_utc: string | null;

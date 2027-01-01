@@ -1,4 +1,10 @@
-import { applyLastGood, applyUserIndex, buildDashboardPayload, markStale } from "./build-payload";
+import {
+  applyLastGood,
+  applyUserIndex,
+  buildDashboardPayload,
+  markStale,
+  refreshPoolDerivedMetrics,
+} from "./build-payload";
 import { fetchAllSources, type FetchBundle } from "./fetch-bundle";
 import type { FetchResult } from "./http";
 import { storeDurability } from "./db";
@@ -198,6 +204,12 @@ function coinMatches(poolCoin: string | null | undefined, staleCoins: string[]):
   return staleCoins.some((coin) => ((normalizeCoinType(coin) ?? coin).toLowerCase() === normalized));
 }
 
+/** Retained (last-good) coins that price at least one displayed pool row. */
+export function usedStaleCoins(rows: PoolRow[] | null | undefined, staleCoins: string[]): string[] {
+  if (!rows?.length) return [];
+  return staleCoins.filter((coin) => rows.some((row) => coinMatches(row.coin_type, [coin])));
+}
+
 async function reconcilePrices(
   bundle: FetchBundle,
 ): Promise<{ bundle: FetchBundle; stale: boolean; staleCoins: string[] }> {
@@ -234,17 +246,19 @@ async function restorePoolUsdFromStore(payload: DashboardPayload): Promise<Dashb
   return applyLastGood(payload, previousPayload);
 }
 
-function attachStoreHealth(
+export function attachStoreHealth(
   payload: DashboardPayload,
   storeStatus: "live" | "degraded",
   savedAt: string | null,
 ): DashboardPayload {
   const durability = storeDurability();
+  // Only claim a save time when the store is healthy and durable; otherwise nothing was reliably saved.
+  const reportedSavedAt = storeStatus === "live" && durability.durable ? savedAt : null;
   payload.meta.last_good_store = {
     durable: durability.durable && storeStatus === "live",
     kind: durability.kind,
     status: storeStatus,
-    saved_at_utc: storeStatus === "live" ? savedAt : null,
+    saved_at_utc: reportedSavedAt,
   };
   payload.meta.sources = [
     ...payload.meta.sources.filter((s) => s.key !== "last_good_store"),
@@ -252,7 +266,7 @@ function attachStoreHealth(
       key: "last_good_store",
       name: "Last-good store",
       status: storeStatus === "live" && durability.durable ? "live" : "partial",
-      last_success_utc: savedAt,
+      last_success_utc: reportedSavedAt,
       cache_age_s: 0,
       latency_ms: 0,
       freshness_window_s: 0,
@@ -310,7 +324,14 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
     working = fetched;
   }
 
-  const fresh = markRestoredStale(buildDashboardPayload(working, trigger), staleKeys);
+  const built = buildDashboardPayload(working, trigger);
+  // A retained price for a coin no displayed pool uses (e.g. a delisted asset) is not a stale dashboard.
+  // When the price source itself failed, stay conservative and keep the coinPrices stale flag.
+  staleCoins = usedStaleCoins(built.sections.pools.data, staleCoins);
+  if (fetched.coinPrices.ok && !staleCoins.length) {
+    staleKeys = staleKeys.filter((key) => key !== "coinPrices");
+  }
+  const fresh = markRestoredStale(built, staleKeys);
   if (staleCoins.length && fresh.sections.pools.data) {
     fresh.sections.pools.data = fresh.sections.pools.data.map((row) =>
       coinMatches(row.coin_type, staleCoins) ? markStale(row) : row,
@@ -362,6 +383,7 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
   } catch {
     storeStatus = "degraded";
   }
+  merged = refreshPoolDerivedMetrics(merged);
   merged = attachStoreHealth(merged, storeStatus, fetchedAt);
   cache = { payload: merged, storedAt: Date.now() };
   return merged;
