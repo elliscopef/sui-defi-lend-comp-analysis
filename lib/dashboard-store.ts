@@ -28,6 +28,7 @@ import { isPersistablePriceMap, mergeCoinPrices } from "./price-fallback";
 import { normalizeCoinType } from "./user-index/symbols";
 import { readRequiredIdOverrides, REQUIRED_YIELD_POOL_IDS } from "./required-members";
 import { replayEnabled } from "./http-replay";
+import { onSourceModeChange, syncSourceMode, type SourceMode } from "./source-mode";
 import { assertNoReplayInProduction } from "./replay-guard";
 import { ensureUserIndexStarted } from "./user-index/store";
 import type { DashboardPayload, PoolRow, ProtocolRow } from "./types";
@@ -35,7 +36,7 @@ import type { DashboardPayload, PoolRow, ProtocolRow } from "./types";
 const TTL_MS = 300_000;
 const COOLDOWN_MS = 10_000;
 
-let cache: { payload: DashboardPayload; storedAt: number } | null = null;
+let cache: { payload: DashboardPayload; storedAt: number; sourceMode: SourceMode } | null = null;
 let inflight: Promise<DashboardPayload> | null = null;
 let lastManualAt = 0;
 
@@ -446,7 +447,7 @@ async function pull(trigger: "manual" | "auto" | "initial"): Promise<DashboardPa
       });
       stale.decision_engine = { ...stale.decision_engine, confidence: "degraded" };
       const clamped = clampDisplayPayload(stale, { fallback: true });
-      cache = { payload: clamped, storedAt: Date.now() };
+      cache = { payload: clamped, storedAt: Date.now(), sourceMode: syncSourceMode() };
       return clamped;
     }
     throw err;
@@ -455,21 +456,40 @@ async function pull(trigger: "manual" | "auto" | "initial"): Promise<DashboardPa
 
 const POOL_ABSENCE_RUNS = 3;
 let memoryAbsence: Record<string, number> = {};
+let memoryAbsenceMode: SourceMode | null = null;
 let decisionMemory: DecisionSafetyMemory = { healthyScore: null, healthyPosture: null, guardrails: [] };
+let decisionMemoryMode: SourceMode | null = null;
+
+onSourceModeChange(() => {
+  cache = null;
+  inflight = null;
+  memoryAbsence = {};
+  memoryAbsenceMode = null;
+  decisionMemory = { healthyScore: null, healthyPosture: null, guardrails: [] };
+  decisionMemoryMode = null;
+});
 
 async function loadDecisionMemory(): Promise<{ memory: DecisionSafetyMemory; degraded: boolean }> {
   try {
     const saved = await loadSourceLastGood("decisionSafety");
-    if (saved?.data && typeof saved.data === "object") {
+    if (saved?.data && typeof saved.data === "object" && saved.sourceMode === syncSourceMode()) {
       const data = saved.data as DecisionSafetyMemory;
+      decisionMemoryMode = saved.sourceMode;
       decisionMemory = {
         healthyScore: typeof data.healthyScore === "number" ? data.healthyScore : null,
         healthyPosture: data.healthyPosture ?? null,
         guardrails: Array.isArray(data.guardrails) ? data.guardrails : [],
       };
     }
+    if (decisionMemoryMode !== syncSourceMode()) {
+      decisionMemory = { healthyScore: null, healthyPosture: null, guardrails: [] };
+      decisionMemoryMode = syncSourceMode();
+    }
     return { memory: decisionMemory, degraded: false };
   } catch {
+    if (decisionMemoryMode !== syncSourceMode()) {
+      return { memory: { healthyScore: null, healthyPosture: null, guardrails: [] }, degraded: true };
+    }
     return { memory: decisionMemory, degraded: true };
   }
 }
@@ -562,6 +582,7 @@ async function saveDecisionMemory(
     guardrails,
   };
   decisionMemory = next;
+  decisionMemoryMode = syncSourceMode();
   try {
     await saveSourceLastGood("decisionSafety", next, new Date().toISOString());
     return false;
@@ -578,15 +599,15 @@ async function dropAbsentPools(
   const healthy = fetched.yields.ok && fetched.naviPools.ok && fetched.onchainPools.ok;
   if (!healthy || !merged.sections.pools.data) return { payload: merged, degraded: false };
   let degraded = false;
-  let counts = memoryAbsence;
+  let counts = memoryAbsenceMode === syncSourceMode() ? memoryAbsence : {};
   try {
     const saved = await loadSourceLastGood("poolAbsence");
-    if (saved?.data && typeof saved.data === "object") {
+    if (saved?.data && typeof saved.data === "object" && saved.sourceMode === syncSourceMode()) {
       counts = saved.data as Record<string, number>;
     }
   } catch {
     degraded = true;
-    counts = memoryAbsence;
+    counts = memoryAbsenceMode === syncSourceMode() ? memoryAbsence : {};
   }
   const next: Record<string, number> = {};
   const requiredPoolIds = new Set<string>([...REQUIRED_YIELD_POOL_IDS, ...Array.from({ length: 35 }, (_, id) => `navi-${id}`)]);
@@ -603,6 +624,7 @@ async function dropAbsentPools(
     return true;
   });
   memoryAbsence = next;
+  memoryAbsenceMode = syncSourceMode();
   try {
     await saveSourceLastGood("poolAbsence", next, new Date().toISOString());
   } catch {
@@ -687,7 +709,7 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
     staleCoins = priced.staleCoins;
     if (priced.stale) staleKeys.push("coinPrices");
     const entries = sourceEntries(fetched).filter(([key]) => key !== "coinPrices");
-    if (!replayEnabled()) await persistSuccessfulSources(entries, fetchedAt);
+    await persistSuccessfulSources(entries, fetchedAt);
     const restored = await restoreBundle(working);
     working = restored.bundle;
     staleKeys = [...new Set([...staleKeys, ...restored.staleKeys])];
@@ -884,7 +906,7 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
     }
   }
   merged = clampDisplayPayload(merged);
-  cache = { payload: merged, storedAt: Date.now() };
+  cache = { payload: merged, storedAt: Date.now(), sourceMode: syncSourceMode() };
   return merged;
 }
 
@@ -894,13 +916,14 @@ export async function getDashboard(opts: {
 }): Promise<{ payload: DashboardPayload; cooldown: boolean; cooldownRemainingMs: number }> {
   ensureUserIndexStarted();
   assertNoReplayInProduction();
+  syncSourceMode();
   logStartupEnv();
   const refresh = Boolean(opts.refresh);
   const trigger = opts.trigger ?? (refresh ? "manual" : cache ? "auto" : "initial");
 
   if (refresh) {
     const elapsed = Date.now() - lastManualAt;
-    if (lastManualAt && elapsed < COOLDOWN_MS && cache && !inflight) {
+    if (lastManualAt && elapsed < COOLDOWN_MS && cache && cache.sourceMode === syncSourceMode() && !inflight) {
       return {
         payload: clampDisplayPayload(applyUserIndex({
           ...cache.payload,
@@ -916,7 +939,7 @@ export async function getDashboard(opts: {
         cooldownRemainingMs: COOLDOWN_MS - elapsed,
       };
     }
-  } else if (cache && Date.now() - cache.storedAt < TTL_MS) {
+  } else if (cache && cache.sourceMode === syncSourceMode() && Date.now() - cache.storedAt < TTL_MS) {
     const age = Math.round((Date.now() - cache.storedAt) / 1000);
     const payload = clampDisplayPayload(applyUserIndex({
       ...cache.payload,

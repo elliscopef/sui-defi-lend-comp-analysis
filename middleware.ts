@@ -10,10 +10,13 @@ export async function middleware(request: Request) {
   }
 
   const identity = await getIdentity(request);
-  if (!identity.verified) {
+  const hosted = Boolean(
+    process.env.CURSOR_APP_ID?.trim() || process.env.VERCEL?.trim() || process.env.VERCEL_ENV?.trim(),
+  );
+  if (!identity.verified || (hosted && identity.simulated)) {
     if (url.pathname.startsWith("/api/")) {
       return NextResponse.json(
-        { error: "unauthorized", reason: identity.reason },
+        { error: "unauthorized", reason: identity.verified ? "missing_header" : identity.reason },
         {
           status: 401,
           headers: {

@@ -90,8 +90,9 @@ describe("SENTINEL round 22", () => {
     h.fetchAllSources.mockImplementation(() => actual.fetchAllSources());
     const payload = (await getDashboard({})).payload;
     expect(payload.meta.source_mode).toBe("replay");
-    resetLastGoodMemory();
     expect(await snapshotStore()).toBe(before);
+    delete process.env.HTTP_REPLAY_DIR;
+    resetLastGoodMemory();
     const saved = (await loadSourceLastGood("decisionSafety"))?.data as { guardrails?: Array<{ id: string }>; healthyScore?: number };
     expect(saved.healthyScore).toBe(62.4);
     expect(saved.guardrails).toEqual([{ id: "G1", reason: "held", capped_to: "balanced" }]);

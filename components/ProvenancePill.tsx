@@ -1,4 +1,5 @@
 import type { Provenance, SourceStatus } from "@/lib/types";
+import { useSourceMode } from "./source-mode";
 
 const STYLES: Record<Provenance | SourceStatus, string> = {
   live: "text-[#15806C] bg-[#E8FBF4]",
@@ -25,16 +26,18 @@ export function ProvenancePill({
   title?: string;
   label?: string | null;
 }) {
+  const mode = useSourceMode();
+  const shown = label || (provenance === "live" && mode === "replay" ? "Replay" : LABELS[provenance]);
   return (
     <span
       title={title}
-      aria-label={`${label || LABELS[provenance]} status`}
+      aria-label={`${shown} status`}
       className={`num inline-flex h-5 items-center gap-1 rounded-full px-2 text-[11px] ${STYLES[provenance]}`}
     >
       {provenance === "live" ? (
         <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#0DC3A4]" />
       ) : null}
-      {label || LABELS[provenance]}
+      {shown}
     </span>
   );
 }

@@ -23,6 +23,7 @@ import {
 } from "recharts";
 import { MetricValue } from "@/components/MetricValue";
 import { ProvenancePill } from "@/components/ProvenancePill";
+import { replaySafeText, SourceModeProvider } from "@/components/source-mode";
 import { shareOf, sumKnown } from "@/lib/display-sums";
 import { formatPct, formatUsd, maskActionText } from "@/lib/format";
 import { countdownParts, formatEt, formatEtDate } from "@/lib/time";
@@ -189,7 +190,10 @@ export function DashboardApp({ view }: { view: View }) {
   const freshness = worstSource(payload);
   const asOf = payload ? formatEt(payload.valuationTimestampUtc) : "—";
 
+  const sourceMode = payload?.meta.source_mode === "replay" ? "replay" : "live";
+
   return (
+    <SourceModeProvider mode={sourceMode}>
     <div className="min-h-screen bg-[var(--paper)] text-[var(--ink)]">
       <header className="sticky top-0 z-30 border-b border-[var(--hairline)] bg-[rgba(252,252,252,0.85)] backdrop-blur">
         <div className="shell flex min-h-16 flex-wrap items-center justify-between gap-3 py-3">
@@ -293,7 +297,7 @@ export function DashboardApp({ view }: { view: View }) {
         ) : null}
         {payload ? <HealthBanner payload={payload} /> : null}
         {payload?.meta.notes?.length ? (
-          <p className="mb-6 text-[12px] text-[var(--ink-muted)]">{payload.meta.notes.join(" · ")}</p>
+          <p className="mb-6 text-[12px] text-[var(--ink-muted)]">{replaySafeText(payload.meta.notes.join(" · "), sourceMode)}</p>
         ) : null}
         {payload && view === "pulse" ? <PulseView payload={payload} privacy={privacy} now={now} /> : null}
         {payload && view === "macro" ? (
@@ -318,6 +322,7 @@ export function DashboardApp({ view }: { view: View }) {
         </div>
       ) : null}
     </div>
+    </SourceModeProvider>
   );
 }
 
@@ -327,7 +332,7 @@ function HealthBanner({ payload }: { payload: DashboardPayload }) {
   if (!bad.length && payload.overallStatus === "ok" && !scanning) {
     return (
       <div className="mb-6 rounded-lg border border-[var(--hairline-active)] bg-[var(--mint-wash)] px-4 py-3 text-[13px]">
-        Data health: all sources live · updated {formatEt(payload.valuationTimestampUtc)}
+        Data health: all sources {payload.meta.source_mode === "replay" ? "replay" : "live"} · updated {formatEt(payload.valuationTimestampUtc)}
         {payload.meta.last_good_store
           ? ` · last-good store ${payload.meta.last_good_store.durable ? "durable" : "not durable"} (${payload.meta.last_good_store.kind})${payload.meta.last_good_store.status === "degraded" ? " · saved timestamp unavailable" : payload.meta.last_good_store.saved_at_utc ? ` · saved ${formatEt(payload.meta.last_good_store.saved_at_utc)}` : ""}`
           : ""}
@@ -457,7 +462,7 @@ function PulseView({
                 Confidence: {engine.confidence}
               </span>
               <span className="num text-[var(--ink-muted)]">
-                {engine.coverage_pct}% of score weight live
+                {engine.coverage_pct}% of score weight {payload.meta.source_mode === "replay" ? "replay" : "live"}
               </span>
             </div>
             <p className="mt-3 text-[14px] leading-5">{engine.summary}</p>
@@ -1142,10 +1147,10 @@ function SubsidyView({
       <section className="card">
         <div className="micro mb-3">Fluid Merkl confirmation</div>
         <p className="text-[14px] leading-6">
-          {payload.war_room?.fluid_merkl.note ?? "Merkl confirmation unavailable"}
+          {replaySafeText(payload.war_room?.fluid_merkl.note ?? "Merkl confirmation unavailable", payload.meta.source_mode === "replay" ? "replay" : "live")}
         </p>
         <div className="mt-2 text-[12px] text-[var(--ink-muted)]">
-          Live budget{" "}
+          {payload.meta.source_mode === "replay" ? "Replay" : "Live"} budget{" "}
           <span className="num">
             {payload.war_room?.fluid_merkl.budget_sui == null
               ? "—"
@@ -1534,8 +1539,8 @@ function MethodologyView({ payload }: { payload: DashboardPayload }) {
   return (
     <div className="flex flex-col gap-8">
       <section className="card table-wrap">
-        <div className="micro mb-3">Live data adapter status</div>
-        <table aria-label="Live data adapter status">
+        <div className="micro mb-3">{payload.meta.source_mode === "replay" ? "Replay" : "Live"} data adapter status</div>
+        <table aria-label={`${payload.meta.source_mode === "replay" ? "Replay" : "Live"} data adapter status`}>
           <thead>
             <tr>
               <th scope="col">Source</th>
@@ -1743,7 +1748,7 @@ function StrategyView({ payload, privacy }: { payload: DashboardPayload; privacy
   return (
     <div className="flex flex-col gap-6">
       <section className="card">
-        <div className="micro mb-3">Live decision context</div>
+        <div className="micro mb-3">{payload.meta.source_mode === "replay" ? "Replay" : "Live"} decision context</div>
         <div className="grid gap-4 md:grid-cols-4">
           <div>
             <div className="micro">Posture</div>
@@ -1881,7 +1886,7 @@ function StrategyView({ payload, privacy }: { payload: DashboardPayload; privacy
       </section>
 
       <section className="card">
-        <div className="micro mb-2">Live recommendation</div>
+        <div className="micro mb-2">{payload.meta.source_mode === "replay" ? "Replay" : "Live"} recommendation</div>
         <p className="text-[14px] leading-6">{comparison.recommendation}</p>
       </section>
     </div>

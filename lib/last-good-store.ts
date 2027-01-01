@@ -1,24 +1,29 @@
 import { sql } from "./db";
 import type { FetchResult } from "./http";
+import { currentSourceMode, onSourceModeChange, syncSourceMode, type SourceMode } from "./source-mode";
 
 export interface LastGoodRecord {
   data: unknown;
   fetchedAt: string;
+  sourceMode: SourceMode;
 }
 
 const memory = new Map<string, LastGoodRecord>();
+
+onSourceModeChange(() => {
+  for (const [key, record] of memory) {
+    if (record.sourceMode === "replay") memory.delete(key);
+  }
+});
 
 export function resetLastGoodMemory(): void {
   memory.clear();
 }
 
-function replayWritesDisabled(): boolean {
-  return Boolean(process.env.HTTP_REPLAY_DIR?.trim());
-}
-
 export async function saveSourceLastGood(key: string, data: unknown, fetchedAt: string): Promise<void> {
-  if (replayWritesDisabled()) return;
-  memory.set(key, { data, fetchedAt });
+  const mode = syncSourceMode();
+  memory.set(key, { data, fetchedAt, sourceMode: mode });
+  if (mode === "replay") return;
   await sql(
     `insert into source_last_good (source_key, payload, fetched_at, updated_at)
      values ($1, $2::jsonb, $3::timestamptz, now())
@@ -31,17 +36,24 @@ export async function saveSourceLastGood(key: string, data: unknown, fetchedAt: 
 }
 
 export async function loadSourceLastGood(key: string): Promise<LastGoodRecord | null> {
+  const mode = syncSourceMode();
   const cached = memory.get(key);
-  if (cached) return cached;
+  if (cached) {
+    if (mode === "live" && cached.sourceMode === "replay") return null;
+    if (cached.sourceMode !== mode) return null;
+    return cached;
+  }
+  if (mode === "replay") return null;
   const rows = await sql<{ payload: unknown; fetched_at: string | Date }>(
     "select payload, fetched_at from source_last_good where source_key = $1",
     [key],
   );
   const row = rows[0];
   if (!row) return null;
-  const record = {
+  const record: LastGoodRecord = {
     data: row.payload,
     fetchedAt: typeof row.fetched_at === "string" ? row.fetched_at : row.fetched_at.toISOString(),
+    sourceMode: "live",
   };
   memory.set(key, record);
   return record;
@@ -72,6 +84,7 @@ export async function restoreFailedSources<T extends Record<string, unknown>>(
     if (!current || current.ok) continue;
     const saved = await loadSourceLastGood(key);
     if (!saved) continue;
+    if (currentSourceMode() === "live" && saved.sourceMode === "replay") continue;
     (next as Record<string, unknown>)[key] = {
       ok: true,
       data: saved.data,

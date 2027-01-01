@@ -11,9 +11,13 @@ interface RecordedCall {
 }
 
 let cached: RecordedCall[] | null = null;
+let cachedMode: "live" | "replay" | null = null;
 
 function records(): RecordedCall[] {
-  if (cached) return cached;
+  const mode = process.env.HTTP_REPLAY_DIR?.trim() ? "replay" : "live";
+  if (cached && cachedMode === mode) return cached;
+  cached = null;
+  cachedMode = mode;
   const dir = process.env.HTTP_REPLAY_DIR?.trim();
   if (!dir) return [];
   const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")) as { records: RecordedCall[] };
