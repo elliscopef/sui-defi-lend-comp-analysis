@@ -12,7 +12,12 @@ export function resetLastGoodMemory(): void {
   memory.clear();
 }
 
+function replayWritesDisabled(): boolean {
+  return Boolean(process.env.HTTP_REPLAY_DIR?.trim());
+}
+
 export async function saveSourceLastGood(key: string, data: unknown, fetchedAt: string): Promise<void> {
+  if (replayWritesDisabled()) return;
   memory.set(key, { data, fetchedAt });
   await sql(
     `insert into source_last_good (source_key, payload, fetched_at, updated_at)

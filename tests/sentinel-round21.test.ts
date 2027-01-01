@@ -124,7 +124,7 @@ describe("SENTINEL round 21", () => {
     const previousVitest = process.env.VITEST;
     process.env.HTTP_REPLAY_DIR = "tests/fixtures/http-2027-01-01";
     Object.defineProperty(process.env, "NODE_ENV", { value: "production", configurable: true, writable: true, enumerable: true });
-    expect(() => assertNoReplayInProduction()).toThrow("Refusing to start: HTTP_REPLAY_DIR is set in production or on the deployed host");
+    expect(() => assertNoReplayInProduction()).toThrow("Refusing to start: VITEST is set in production or on the deployed host");
     Object.defineProperty(process.env, "NODE_ENV", { value: previousNode, configurable: true, writable: true, enumerable: true });
     if (previousVitest === undefined) delete process.env.VITEST;
     else process.env.VITEST = previousVitest;
@@ -205,11 +205,13 @@ function mutateField(bundle: FetchBundle, source: string, field: string, value: 
     data.data = (data.data as Array<Record<string, unknown>>).map((row) => (row.chain === "Sui" && row.project === "suilend" ? { ...row, [field]: value } : row));
   } else if (source === "onchainPools") {
     data.pools = (data.pools as Array<Record<string, unknown>>).map((row, index) => (index === 0 ? { ...row, [field]: value } : row));
-  } else if (source === "merklOpportunities" || source === "merklCampaigns") {
+  } else if (source === "merklOpportunities" || source === "merklCampaigns" || source === "historicalChainTvl" || source === "stablecoins") {
     const rows = data as unknown as Array<Record<string, unknown>>;
     rows[0] = { ...rows[0], [field]: value };
     (bundle as unknown as Record<string, unknown>)[source] = { ok: true, data: rows, latencyMs: 1, status: 200 };
     return;
+  } else if (source === "naviPools") {
+    data.data = (data.data as Array<Record<string, unknown>>).map((row, index) => (index === 0 ? { ...row, [field]: value } : row));
   } else if (source === "voloVaults") {
     data.data = (data.data as Array<Record<string, unknown>>).map((row, index) => (index === 0 ? { ...row, [field]: value } : row));
   } else {

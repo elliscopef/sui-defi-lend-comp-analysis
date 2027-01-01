@@ -145,7 +145,7 @@ export function DashboardApp({ view }: { view: View }) {
         setRefreshLabel(
           `✓ Updated ${json.meta.refresh.sources_done}/${json.meta.refresh.sources_total}`,
         );
-        setToast(`Live data updated · ${formatEt(json.valuationTimestampUtc)}`);
+        setToast(`${json.meta.source_mode === "replay" ? "Replay" : "Live"} data updated · ${formatEt(json.valuationTimestampUtc)}`);
         window.setTimeout(() => setRefreshLabel("↻ Refresh Live Data"), 3000);
       }
     } catch (err) {
@@ -233,7 +233,7 @@ export function DashboardApp({ view }: { view: View }) {
                     freshness === "live" ? "#0DC3A4" : freshness === "stale" ? "#D97706" : "#DC2626",
                 }}
               />
-              {freshness === "live" ? "Live" : freshness === "stale" ? "Stale" : "Unavailable"} · Updated {asOf}
+              {payload?.meta.source_mode === "replay" ? "Replay" : freshness === "live" ? "Live" : freshness === "stale" ? "Stale" : "Unavailable"} · Updated {asOf}
             </button>
             <button
               type="button"
@@ -1827,7 +1827,10 @@ function StrategyView({ payload, privacy }: { payload: DashboardPayload; privacy
       </section>
 
       <section className="grid gap-4 md:grid-cols-2">
-        {[comparison.aggressive, comparison.conservative].map((scenario) => (
+        {(payload.overallStatus !== "ok" || payload.decision_engine.confidence === "degraded" || payload.meta.served_from_last_good
+          ? [comparison.conservative]
+          : [comparison.aggressive, comparison.conservative]
+        ).map((scenario) => (
           <div key={scenario.id} className="card">
             <div className="micro">{scenario.name}</div>
             <div className="mt-3 space-y-2 text-[13px]">

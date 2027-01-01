@@ -255,11 +255,13 @@ function mutateField(bundle: FetchBundle, source: string, field: string, value: 
     data.data = rows;
   } else if (source === "onchainPools") {
     data.pools = (data.pools as Array<Record<string, unknown>>).map((row, index) => index === 0 ? { ...row, [field]: value } : row);
-  } else if (source === "merklOpportunities" || source === "merklCampaigns") {
+  } else if (source === "merklOpportunities" || source === "merklCampaigns" || source === "historicalChainTvl" || source === "stablecoins") {
     const rows = data as unknown as Array<Record<string, unknown>>;
     rows[0] = { ...rows[0], [field]: value };
     (bundle as unknown as Record<string, unknown>)[source] = { ok: true, data: rows, latencyMs: 1, status: 200 };
     return;
+  } else if (source === "naviPools") {
+    data.data = (data.data as Array<Record<string, unknown>>).map((row, index) => index === 0 ? { ...row, [field]: value } : row);
   } else if (source === "voloVaults") {
     data.data = (data.data as Array<Record<string, unknown>>).map((row, index) => index === 0 ? { ...row, [field]: value } : row);
   } else {

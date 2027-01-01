@@ -32,7 +32,7 @@ export async function sql<T = Record<string, unknown>>(
 }
 
 async function startLocal(): Promise<PGlite> {
-  if (process.env.NODE_ENV === "production" && process.env.VITEST !== "true") {
+  if (process.env.NODE_ENV === "production") {
     throw new Error("DATABASE_URL is not set: production last-good storage requires the app Postgres database");
   }
   const db = new PGlite(process.env.VITEST === "true" ? undefined : ".pglite");
