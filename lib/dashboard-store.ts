@@ -9,6 +9,7 @@ import {
   saveSourceLastGood,
 } from "./last-good-store";
 import { isPersistablePriceMap, mergeCoinPrices } from "./price-fallback";
+import { normalizeCoinType } from "./user-index/symbols";
 import { ensureUserIndexStarted } from "./user-index/store";
 import type { DashboardPayload, PoolRow, ProtocolRow } from "./types";
 
@@ -147,9 +148,6 @@ function markRestoredStale(payload: DashboardPayload, staleKeys: string[]): Dash
     ];
   }
   if (stale.has("coinPrices") && payload.sections.pools.data) {
-    payload.sections.pools.data = payload.sections.pools.data.map((row) =>
-      row.protocol_id === "navi" ? row : markStale(row),
-    );
     payload.sections.pools.status = "degraded";
   }
   const sourceHit: Record<string, string[]> = {
@@ -194,22 +192,31 @@ function finalizeStatus(payload: DashboardPayload, previous: DashboardPayload | 
   return payload;
 }
 
-async function reconcilePrices(bundle: FetchBundle): Promise<{ bundle: FetchBundle; stale: boolean; persist: boolean }> {
+function coinMatches(poolCoin: string | null | undefined, staleCoins: string[]): boolean {
+  if (!poolCoin) return false;
+  const normalized = (normalizeCoinType(poolCoin) ?? poolCoin).toLowerCase();
+  return staleCoins.some((coin) => ((normalizeCoinType(coin) ?? coin).toLowerCase() === normalized));
+}
+
+async function reconcilePrices(
+  bundle: FetchBundle,
+): Promise<{ bundle: FetchBundle; stale: boolean; staleCoins: string[] }> {
   const saved = await loadSourceLastGood("coinPrices");
   const savedPrices = (saved?.data ?? null) as Record<string, number> | null;
   const freshPrices = bundle.coinPrices.ok ? bundle.coinPrices.data : null;
   const merged = mergeCoinPrices(freshPrices, savedPrices);
-  const previousCount = savedPrices ? Object.keys(savedPrices).length : 0;
-  const persist = bundle.coinPrices.ok && isPersistablePriceMap(freshPrices, previousCount) && !merged.merged;
+  if (isPersistablePriceMap(merged.prices)) {
+    await saveSourceLastGood("coinPrices", merged.prices, new Date().toISOString());
+  }
   return {
     bundle: {
       ...bundle,
-      coinPrices: merged.prices && Object.keys(merged.prices).length
+      coinPrices: Object.keys(merged.prices).length
         ? { ok: true, data: merged.prices, latencyMs: bundle.coinPrices.latencyMs, status: bundle.coinPrices.status ?? 200 }
         : bundle.coinPrices,
     },
     stale: merged.merged || !bundle.coinPrices.ok,
-    persist,
+    staleCoins: merged.staleCoins,
   };
 }
 
@@ -237,7 +244,7 @@ function attachStoreHealth(
     durable: durability.durable && storeStatus === "live",
     kind: durability.kind,
     status: storeStatus,
-    saved_at_utc: savedAt,
+    saved_at_utc: storeStatus === "live" ? savedAt : null,
   };
   payload.meta.sources = [
     ...payload.meta.sources.filter((s) => s.key !== "last_good_store"),
@@ -262,16 +269,38 @@ function attachStoreHealth(
 }
 
 async function pull(trigger: "manual" | "auto" | "initial"): Promise<DashboardPayload> {
+  try {
+    return await buildFreshPayload(trigger);
+  } catch (err) {
+    if (cache?.payload) {
+      return applyUserIndex({
+        ...markStale(cache.payload),
+        overallStatus: "partial",
+        meta: {
+          ...cache.payload.meta,
+          served_from_last_good: true,
+          last_good_utc: cache.payload.valuationTimestampUtc,
+          refresh: { ...cache.payload.meta.refresh, status: "partial_failure", trigger },
+        },
+      });
+    }
+    throw err;
+  }
+}
+
+async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promise<DashboardPayload> {
   const fetched = await fetchAllSources();
   const fetchedAt = new Date().toISOString();
   let storeStatus: "live" | "degraded" = "live";
   let working = fetched;
   let staleKeys: string[] = [];
+  let staleCoins: string[] = [];
   try {
     const priced = await reconcilePrices(fetched);
     working = priced.bundle;
+    staleCoins = priced.staleCoins;
     if (priced.stale) staleKeys.push("coinPrices");
-    const entries = sourceEntries(fetched).filter(([key]) => key !== "coinPrices" || priced.persist);
+    const entries = sourceEntries(fetched).filter(([key]) => key !== "coinPrices");
     await persistSuccessfulSources(entries, fetchedAt);
     const restored = await restoreBundle(working);
     working = restored.bundle;
@@ -282,6 +311,16 @@ async function pull(trigger: "manual" | "auto" | "initial"): Promise<DashboardPa
   }
 
   const fresh = markRestoredStale(buildDashboardPayload(working, trigger), staleKeys);
+  if (staleCoins.length && fresh.sections.pools.data) {
+    fresh.sections.pools.data = fresh.sections.pools.data.map((row) =>
+      coinMatches(row.coin_type, staleCoins) ? markStale(row) : row,
+    );
+    fresh.sections.pools.status = "degraded";
+    fresh.sections.pools.warnings = [
+      ...(fresh.sections.pools.warnings ?? []),
+      `Stale: last-good prices kept for ${staleCoins.length} coin(s)`,
+    ];
+  }
   if (!fetched.graphqlUsers.ok || !fetched.graphqlPools.ok || !fetched.naviStats.ok) {
     if (fresh.sections.users.data) fresh.sections.users.data = markStale(fresh.sections.users.data);
     fresh.sections.users.status = "degraded";

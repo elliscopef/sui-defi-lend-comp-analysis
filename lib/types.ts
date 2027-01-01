@@ -177,6 +177,7 @@ export interface PoolRow {
   asset_class: AssetClass;
   pool_label: string;
   pool_meta: string | null;
+  coin_type?: string | null;
   supplied_usd: Metric;
   borrows_usd: Metric;
   net_available_usd: Metric;
@@ -271,7 +272,7 @@ export interface DashboardPayload {
     last_good_utc?: string | null;
     last_good_store?: {
       durable: boolean;
-      kind: "postgres" | "pglite-file" | "unavailable";
+      kind: "postgres" | "pglite-file" | "pglite-memory" | "unavailable";
       status: "live" | "degraded";
       saved_at_utc: string | null;
     };

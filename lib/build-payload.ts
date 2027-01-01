@@ -615,6 +615,7 @@ export function buildDashboardPayload(
         asset_class: classifyAsset(symbol),
         pool_label: `NAVI ${symbol}`,
         pool_meta: null,
+        coin_type: pool.token?.coinType ?? null,
         supplied_usd: metric(supplied, "usd", "live", "navi_mcp", fetchedAt, {
           method: "totalSupplyAmount / 1e9 × oracle.price",
           reason: "NAVI supplied USD unavailable",
@@ -783,6 +784,7 @@ export function buildDashboardPayload(
       asset_class: classifyAsset(yp.symbol),
       pool_label: `${PROTOCOL_META[protocolId].name} ${yp.symbol}`,
       pool_meta: yp.poolMeta,
+      coin_type: onchain?.coin_type ?? underlying,
       supplied_usd: metric(suppliedUsd, "usd", suppliedUsd === null ? "unavailable" : "live", "sui_rpc", fetchedAt, {
         method: onchain && price !== null ? `${onchain.method}; USD = gross supplied native × DefiLlama coin price` : undefined,
         reason: "On-chain gross supplied USD unavailable",
@@ -1611,7 +1613,7 @@ export function applyUserIndex(payload: DashboardPayload): DashboardPayload {
     };
     const fluid = snapshot.protocols.fluid;
     const current = snapshot.protocols.current;
-    users.fluid_users = metric(
+    if (users.fluid_users?.provenance !== "stale") users.fluid_users = metric(
       fluid.unique_users,
       "count",
       coverageProvenance(fluid.coverage, fluid.fetched_at),
@@ -1622,7 +1624,7 @@ export function applyUserIndex(payload: DashboardPayload): DashboardPayload {
         reason: fluid.reason ?? scanningReason(snapshot),
       },
     );
-    users.current_users = metric(
+    if (users.current_users?.provenance !== "stale") users.current_users = metric(
       current.unique_users,
       "count",
       coverageProvenance(current.coverage, current.fetched_at),
@@ -1639,6 +1641,7 @@ export function applyUserIndex(payload: DashboardPayload): DashboardPayload {
   if (protocols) {
     for (const row of protocols) {
       if (row.id !== "suilend" && row.id !== "fluid" && row.id !== "current") continue;
+      if (row.users.provenance === "stale") continue;
       const agg = snapshot.protocols[row.id];
       const coverage = agg.coverage === "unavailable" && (snapshot.status === "scanning" || snapshot.status === "idle")
         ? "scanning"
@@ -1665,6 +1668,7 @@ export function applyUserIndex(payload: DashboardPayload): DashboardPayload {
       if (pool.protocol_id !== "suilend" && pool.protocol_id !== "fluid" && pool.protocol_id !== "current") {
         continue;
       }
+      if (pool.users.provenance === "stale") continue;
       const protocol = pool.protocol_id as IndexedProtocolId;
       const hit = lookupPoolUsers(snapshot, protocol, pool.asset_symbol);
       const scanning = snapshot.status === "scanning" || snapshot.status === "idle";
@@ -1799,7 +1803,7 @@ export function applyLastGood(
       const mergedPools = (cur.data as PoolRow[]).map((row) => {
         if (row.protocol_id === "navi") return row;
         const prevRow = (prev.data as PoolRow[]).find(
-          (p) => p.pool_id === row.pool_id || (p.protocol_id === row.protocol_id && p.asset_symbol === row.asset_symbol),
+          (p) => p.pool_id === row.pool_id,
         );
         if (!prevRow) return row;
         const next = { ...row };

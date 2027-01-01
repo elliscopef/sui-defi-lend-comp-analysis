@@ -315,7 +315,7 @@ function HealthBanner({ payload }: { payload: DashboardPayload }) {
       <div className="mb-6 rounded-lg border border-[var(--hairline-active)] bg-[var(--mint-wash)] px-4 py-3 text-[13px]">
         Data health: all sources live · updated {formatEt(payload.valuationTimestampUtc)}
         {payload.meta.last_good_store
-          ? ` · last-good store ${payload.meta.last_good_store.durable ? "durable" : "not durable"} (${payload.meta.last_good_store.kind})${payload.meta.last_good_store.saved_at_utc ? ` · saved ${formatEt(payload.meta.last_good_store.saved_at_utc)}` : ""}`
+          ? ` · last-good store ${payload.meta.last_good_store.durable ? "durable" : "not durable"} (${payload.meta.last_good_store.kind})${payload.meta.last_good_store.status === "degraded" ? " · saved timestamp unavailable" : payload.meta.last_good_store.saved_at_utc ? ` · saved ${formatEt(payload.meta.last_good_store.saved_at_utc)}` : ""}`
           : ""}
       </div>
     );
@@ -329,7 +329,7 @@ function HealthBanner({ payload }: { payload: DashboardPayload }) {
         ? ` · showing last good data from ${formatEt(payload.meta.last_good_utc ?? payload.valuationTimestampUtc)}`
         : ""}
       {payload.meta.last_good_store
-        ? ` · last-good store ${payload.meta.last_good_store.durable ? "durable" : "not durable"} (${payload.meta.last_good_store.kind})${payload.meta.last_good_store.saved_at_utc ? ` · saved ${formatEt(payload.meta.last_good_store.saved_at_utc)}` : ""}`
+        ? ` · last-good store ${payload.meta.last_good_store.durable ? "durable" : "not durable"} (${payload.meta.last_good_store.kind})${payload.meta.last_good_store.status === "degraded" ? " · saved timestamp unavailable" : payload.meta.last_good_store.saved_at_utc ? ` · saved ${formatEt(payload.meta.last_good_store.saved_at_utc)}` : ""}`
         : ""}
     </div>
   );

@@ -51,11 +51,13 @@ async function startLocal(): Promise<PGlite> {
   }
 }
 
-export function storeDurability(): { durable: boolean; kind: "postgres" | "pglite-file" | "unavailable" } {
+export function storeDurability(): {
+  durable: boolean;
+  kind: "postgres" | "pglite-file" | "pglite-memory" | "unavailable";
+} {
   if ((process.env.DATABASE_URL?.trim() ?? "") !== "") return { durable: true, kind: "postgres" };
-  if (process.env.NODE_ENV === "production" && process.env.VITEST !== "true") {
-    return { durable: false, kind: "unavailable" };
-  }
+  if (process.env.VITEST === "true") return { durable: false, kind: "pglite-memory" };
+  if (process.env.NODE_ENV === "production") return { durable: false, kind: "unavailable" };
   return { durable: true, kind: "pglite-file" };
 }
 

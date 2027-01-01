@@ -100,7 +100,7 @@ describe("coin price last-good", () => {
     resetLastGoodMemory();
     const saved = await loadSourceLastGood("coinPrices");
     expect(Object.keys((saved?.data ?? {}) as Record<string, number>)).toHaveLength(63);
-    expect(isPersistablePriceMap({}, 63)).toBe(false);
+    expect(isPersistablePriceMap({})).toBe(false);
 
     const failed = healthyBundle(32);
     failed.yields = fail("yields 503");
@@ -129,7 +129,9 @@ describe("coin price last-good", () => {
     const partial = mergeCoinPrices(prices(8), prices(63));
     expect(partial.merged).toBe(true);
     expect(Object.keys(partial.prices)).toHaveLength(63);
-    expect(isPersistablePriceMap(prices(8), 63)).toBe(false);
+    expect(partial.freshCoins).toHaveLength(8);
+    expect(partial.staleCoins).toHaveLength(55);
+    expect(isPersistablePriceMap(partial.prices)).toBe(true);
 
     const failed = healthyBundle(32);
     failed.onchainPools = fail("onchain 503");
@@ -142,8 +144,71 @@ describe("coin price last-good", () => {
     const restored = (merged.sections.pools.data ?? []).filter((row) => row.protocol_id !== "navi");
     expect(restored).toHaveLength(32);
     expect(restored.every((row) => row.supplied_usd.value !== null)).toBe(true);
-    expect(restored.every((row) => row.supplied_usd.provenance === "stale")).toBe(true);
+    expect(restored.filter((row) => row.supplied_usd.provenance === "stale").length).toBeGreaterThan(0);
     expect(previousRows.length).toBeGreaterThan(0);
+  });
+});
+
+describe("per-coin price merge", () => {
+  it("keeps a missing coin and saves newly arrived coins", () => {
+    const merged = mergeCoinPrices(
+      { "0xaaa": 2, "0xbbb": 3 },
+      { "0xsui": 1, "0xaaa": 1.5 },
+    );
+    expect(merged.prices["0xsui"]).toBe(1);
+    expect(merged.prices["0xaaa"]).toBe(2);
+    expect(merged.prices["0xbbb"]).toBe(3);
+    expect(merged.staleCoins).toEqual(["0xsui"]);
+    expect(merged.freshCoins.sort()).toEqual(["0xaaa", "0xbbb"]);
+  });
+
+  it("does not treat a later healthy run as partial just because the coin set grew", () => {
+    const merged = mergeCoinPrices(
+      { "0xsui": 1.1, "0xaaa": 2, "0xbbb": 3 },
+      { "0xsui": 1, "0xaaa": 2, "0xbbb": 3 },
+    );
+    expect(merged.complete).toBe(true);
+    expect(merged.staleCoins).toEqual([]);
+  });
+});
+
+describe("pool USD fallback identity", () => {
+  it("matches Suilend USDC pools by pool id rather than symbol", () => {
+    const healthy = buildDashboardPayload(healthyBundle(2), "initial");
+    const rows = healthy.sections.pools.data ?? [];
+    const first = rows.find((row) => row.protocol_id !== "navi");
+    const second = rows.filter((row) => row.protocol_id !== "navi")[1];
+    expect(first && second).toBeTruthy();
+    if (!first || !second) return;
+    first.asset_symbol = "USDC";
+    second.asset_symbol = "USDC";
+    first.supplied_usd = { ...first.supplied_usd, value: 11 };
+    second.supplied_usd = { ...second.supplied_usd, value: 22 };
+    const fresh = {
+      ...healthy,
+      sections: {
+        ...healthy.sections,
+        pools: {
+          ...healthy.sections.pools,
+          data: [
+            { ...first, supplied_usd: { ...first.supplied_usd, value: null } },
+            { ...second, supplied_usd: { ...second.supplied_usd, value: null } },
+          ],
+        },
+      },
+    };
+    const merged = applyLastGood(fresh, { ...healthy, sections: { ...healthy.sections, pools: { ...healthy.sections.pools, data: [first, second] } } });
+    const restored = merged.sections.pools.data ?? [];
+    expect(restored.find((row) => row.pool_id === first.pool_id)?.supplied_usd.value).toBe(11);
+    expect(restored.find((row) => row.pool_id === second.pool_id)?.supplied_usd.value).toBe(22);
+  });
+});
+
+describe("store durability label", () => {
+  it("does not label in-memory PGlite as durable", async () => {
+    const { storeDurability } = await import("../lib/db");
+    expect(storeDurability().durable).toBe(false);
+    expect(storeDurability().kind).toBe("pglite-memory");
   });
 });
 

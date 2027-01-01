@@ -1,27 +1,42 @@
+export interface PriceMergeResult {
+  prices: Record<string, number>;
+  staleCoins: string[];
+  freshCoins: string[];
+  complete: boolean;
+  merged: boolean;
+}
+
+function numericPrices(input: Record<string, number> | null | undefined): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!input || typeof input !== "object") return out;
+  for (const [coin, price] of Object.entries(input)) {
+    if (typeof price === "number" && Number.isFinite(price)) out[coin] = price;
+  }
+  return out;
+}
+
 export function mergeCoinPrices(
   fresh: Record<string, number> | null | undefined,
   lastGood: Record<string, number> | null | undefined,
-): { prices: Record<string, number>; complete: boolean; merged: boolean } {
-  const freshPrices = fresh && typeof fresh === "object" ? fresh : {};
-  const saved = lastGood && typeof lastGood === "object" ? lastGood : {};
-  const freshCount = Object.keys(freshPrices).length;
-  const savedCount = Object.keys(saved).length;
-  if (freshCount === 0) {
-    return { prices: { ...saved }, complete: false, merged: savedCount > 0 };
-  }
-  if (savedCount > 0 && freshCount < savedCount) {
-    return { prices: { ...saved, ...freshPrices }, complete: false, merged: true };
-  }
-  return { prices: { ...freshPrices }, complete: true, merged: false };
+): PriceMergeResult {
+  const freshPrices = numericPrices(fresh);
+  const saved = numericPrices(lastGood);
+  const prices: Record<string, number> = { ...saved };
+  const freshCoins = Object.keys(freshPrices);
+  for (const coin of freshCoins) prices[coin] = freshPrices[coin];
+  const staleCoins = Object.keys(saved).filter((coin) => freshPrices[coin] === undefined);
+  return {
+    prices,
+    staleCoins,
+    freshCoins,
+    complete: freshCoins.length > 0 && staleCoins.length === 0,
+    merged: staleCoins.length > 0,
+  };
 }
 
-export function isPersistablePriceMap(
-  prices: unknown,
-  previousCount: number,
-): prices is Record<string, number> {
+export function isPersistablePriceMap(prices: unknown): prices is Record<string, number> {
   if (!prices || typeof prices !== "object") return false;
-  const count = Object.keys(prices as Record<string, number>).length;
-  if (count === 0) return false;
-  if (previousCount > 0 && count < previousCount) return false;
-  return true;
+  return Object.values(prices as Record<string, number>).some(
+    (price) => typeof price === "number" && Number.isFinite(price),
+  );
 }

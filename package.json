@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "predev": "node scripts/write-build-info.mjs",
     "dev": "next dev --turbopack",
+    "pretest": "node scripts/write-build-info.mjs",
     "build": "node scripts/write-build-info.mjs && next build --turbopack && node scripts/migrate.mjs",
     "start": "next start",
     "lint": "eslint",
