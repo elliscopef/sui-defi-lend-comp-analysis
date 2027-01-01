@@ -13,7 +13,7 @@ function apiField(value: unknown, kind: FieldKind, opts?: { allowZero?: boolean 
 import type { FetchResult } from "./http";
 import { PROTOCOL_FETCH_SLUGS } from "./endpoints";
 import { normalizeCoinType } from "./user-index/symbols";
-import { applyRequiredIdOverrides } from "./required-members";
+import { applyRequiredIdOverrides, REQUIRED_GRAPHQL_POOL_IDS, REQUIRED_VOLO_VAULT_IDS } from "./required-members";
 
 /**
  * Every source that feeds the decision score or its confidence, directly or
@@ -301,8 +301,12 @@ export function staticRequiredMembers(key: string): string[] {
   else if (key === "naviPools") ids = [...CORE_NAVI_REQUIRED_SYMBOLS];
   else if (key === "onchainPools") ids = [...REQUIRED_ONCHAIN_PROTOCOLS];
   else if (key === "coinPrices") ids = [...REQUIRED_PRICE_COINS];
+  else if (key === "graphqlPools") ids = [...REQUIRED_GRAPHQL_POOL_IDS];
+  else if (key === "voloVaults") ids = [...REQUIRED_VOLO_VAULT_IDS];
   else if (key.startsWith("protocol:")) ids = [key];
-  return applyRequiredIdOverrides(ids.map((id) => `${key}:${id}`)).map((id) => id.slice(key.length + 1));
+  return applyRequiredIdOverrides(ids.map((id) => (id.startsWith(`${key}:`) ? id : `${key}:${id}`))).map((id) =>
+    id.startsWith(`${key}:`) ? id.slice(key.length + 1) : id,
+  );
 }
 
 export function presentRequiredMembers(key: string, data: unknown): string[] {
@@ -338,6 +342,18 @@ export function presentRequiredMembers(key: string, data: unknown): string[] {
     if (!Array.isArray(pools)) return [];
     const protocols = new Set(pools.map((pool) => String(pool.protocol_id ?? "")));
     return required.filter((protocol) => protocols.has(protocol));
+  }
+  if (key === "graphqlPools") {
+    const nodes = (data as { data?: { address?: { dynamicFields?: { nodes?: Array<{ value?: { json?: { id?: unknown } } }> } } } })?.data?.address?.dynamicFields?.nodes;
+    if (!Array.isArray(nodes)) return [];
+    const ids = new Set(nodes.map((node) => String(node.value?.json?.id ?? "")));
+    return required.filter((id) => ids.has(id));
+  }
+  if (key === "voloVaults") {
+    const rows = data && typeof data === "object" ? (data as { data?: Array<{ id?: unknown }> }).data : null;
+    if (!Array.isArray(rows)) return [];
+    const ids = new Set(rows.map((row) => String(row.id ?? "")));
+    return required.filter((id) => ids.has(id));
   }
   return required;
 }

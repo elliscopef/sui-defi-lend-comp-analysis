@@ -18,7 +18,7 @@ vi.mock("../lib/fetch-bundle", async (importOriginal) => ({
 
 import { getDashboard, resetDashboardMemory } from "../lib/dashboard-store";
 import { resetLocalDbForTests, sql } from "../lib/db";
-import { DECISION_SOURCE_REGISTRY, sourceIsIncomplete } from "../lib/decision-sources";
+import { DECISION_SOURCE_REGISTRY, sourceIsIncomplete, staticRequiredMembers } from "../lib/decision-sources";
 import { coerceWormholeVolumes, type FetchBundle } from "../lib/fetch-bundle";
 import { loadSourceLastGood, resetLastGoodMemory } from "../lib/last-good-store";
 import { normalizeCoinType, priceForCoin } from "../lib/user-index/symbols";
@@ -165,45 +165,187 @@ describe("SENTINEL round 17 live replay and bounds", () => {
     expect(since).toContain(stamp ?? "");
   }, 20_000);
 
-  it("classifies offensive saves in the reproduced SENTINEL sweep", async () => {
-    const modes = ["503", "nan", "negative", "numeric-string"] as const;
-    let offensiveSaved = 0;
-    let defects = 0;
-    const classified: Array<{ name: string; class: string }> = [];
-    const healthy = liveBundle();
-    h.fetchAllSources.mockResolvedValueOnce(healthy);
-    const healthyPayload = (await getDashboard({})).payload;
-    if (savedScore(await loadSourceLastGood("decisionSafety")) != null) {
-      classified.push({ name: "live healthy control", class: "healthy control" });
-      offensiveSaved += healthyPayload.decision_engine.posture === "aggressive" || healthyPayload.decision_engine.posture === "selective_offense" ? 1 : 0;
+  it("replacing every required yields, graphqlPools, and voloVaults id leaves the source incomplete with no save", async () => {
+    const cases: Array<{ key: "yields" | "graphqlPools" | "voloVaults"; mutate: (bundle: FetchBundle) => void }> = [
+      {
+        key: "yields",
+        mutate: (bundle) => {
+          if (!bundle.yields.ok) return;
+          bundle.yields = {
+            ok: true,
+            data: {
+              data: bundle.yields.data.data.map((row) =>
+                ["suilend", "fluid-lending", "current"].includes(row.project) ? { ...row, project: `unknown-${row.project}` } : row,
+              ),
+            },
+            latencyMs: 1,
+            status: 200,
+          };
+        },
+      },
+      {
+        key: "graphqlPools",
+        mutate: (bundle) => {
+          if (!bundle.graphqlPools.ok) return;
+          const data = structuredClone(bundle.graphqlPools.data);
+          for (const node of data.data?.address?.dynamicFields?.nodes ?? []) {
+            if (node.value?.json && ["0", "10", "34"].includes(String(node.value.json.id))) node.value.json.id = `unknown-${node.value.json.id}` as never;
+          }
+          bundle.graphqlPools = { ok: true, data, latencyMs: 1, status: 200 };
+        },
+      },
+      {
+        key: "voloVaults",
+        mutate: (bundle) => {
+          if (!bundle.voloVaults.ok) return;
+          bundle.voloVaults = {
+            ok: true,
+            data: { data: bundle.voloVaults.data.data.map((row) => ({ ...row, id: `unknown-${(row as { id?: string }).id}` })) },
+            latencyMs: 1,
+            status: 200,
+          };
+        },
+      },
+    ];
+    for (const item of cases) {
+      resetLastGoodMemory();
+      resetDashboardMemory();
+      await sql("delete from source_last_good");
+      const bundle = liveBundle();
+      item.mutate(bundle);
+      const result = (bundle as unknown as Record<string, { ok: boolean }>)[item.key];
+      expect(sourceIsIncomplete(item.key, result as never, { bundle })).toBe(true);
+      h.fetchAllSources.mockResolvedValueOnce(bundle);
+      const payload = (await getDashboard({})).payload;
+      expect(["aggressive", "selective_offense"]).not.toContain(payload.decision_engine.posture);
+      expect(savedScore(await loadSourceLastGood("decisionSafety"))).toBeNull();
     }
+  }, 30_000);
+
+  it("counts the shrunk required set", () => {
+    const rows = DECISION_SOURCE_REGISTRY.flatMap((key) => staticRequiredMembers(key).map((id) => `${key}:${id}`));
+    console.log("required set", { count: rows.length, rows });
+    expect(rows.length).toBeLessThan(79);
+    expect(rows).toEqual(expect.arrayContaining(["naviPools:USDC", "naviPools:USDSUI", "naviPools:SUI", "yields:suilend"]));
+  });
+
+  it("REQUIRED_ID_OVERRIDES retires a required id without a code change", () => {
+    const previous = process.env.REQUIRED_ID_OVERRIDES;
+    process.env.REQUIRED_ID_OVERRIDES = JSON.stringify({ "naviPools:SUI": null });
+    try {
+      expect(staticRequiredMembers("naviPools")).toEqual(["USDC", "USDSUI"]);
+      const bundle = liveBundle();
+      if (bundle.naviPools.ok) {
+        bundle.naviPools = {
+          ok: true,
+          data: { data: bundle.naviPools.data.data.filter((row) => String(row.token?.symbol ?? "").toUpperCase() !== "SUI") },
+          latencyMs: 1,
+          status: 200,
+        };
+      }
+      expect(sourceIsIncomplete("naviPools", bundle.naviPools, { bundle })).toBe(false);
+    } finally {
+      if (previous === undefined) delete process.env.REQUIRED_ID_OVERRIDES;
+      else process.env.REQUIRED_ID_OVERRIDES = previous;
+    }
+    const contract = readFileSync("spec/live_data_contract.md", "utf8");
+    expect(contract).toContain("REQUIRED_ID_OVERRIDES");
+  });
+
+  it("classifies offensive saves in the reproduced SENTINEL sweep", async () => {
+    const modes = ["503", "nan", "negative", "numeric-string", "identical-duplicate", "conflicting-duplicate", "missing-required"] as const;
+    const classified: Array<{ name: string; class: string; rule?: string }> = [];
+    const realBundle = () => JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
+    const positive = (bundle: FetchBundle) => {
+      if (bundle.stablecoins.ok) {
+        const rows = bundle.stablecoins.data;
+        const latestDate = Number(rows.at(-1)?.date);
+        const target = latestDate - 30 * 86400;
+        let best = rows[0];
+        let bestDiff = Infinity;
+        for (const row of rows) {
+          const diff = Math.abs(Number(row.date) - target);
+          if (diff < bestDiff) {
+            best = row;
+            bestDiff = diff;
+          }
+        }
+        const base = best.totalCirculatingUSD?.peggedUSD ?? 1;
+        rows[rows.length - 1] = { ...rows[rows.length - 1], totalCirculatingUSD: { peggedUSD: base * 1.12 } };
+      }
+      bundle.wormhole7d = { ok: true, data: { txs: [{ chain: 1, volume: 1, destinations: [{ chain: 21, volume: 40_000_000 }] }] }, latencyMs: 1, status: 200 };
+      bundle.wormhole30d = { ok: true, data: { txs: [{ chain: 1, volume: 1, destinations: [{ chain: 21, volume: 80_000_000 }] }] }, latencyMs: 1, status: 200 };
+      return bundle;
+    };
+    const runCase = async (bundle: FetchBundle) => {
+      resetLastGoodMemory();
+      resetDashboardMemory();
+      await sql("delete from source_last_good");
+      h.fetchAllSources.mockResolvedValueOnce(bundle);
+      const payload = (await getDashboard({})).payload;
+      const saved = savedScore(await loadSourceLastGood("decisionSafety"));
+      const offensive = payload.decision_engine.posture === "aggressive" || payload.decision_engine.posture === "selective_offense";
+      return { payload, saved, offensive };
+    };
+    const healthy = await runCase(positive(realBundle()));
+    if (healthy.offensive && healthy.saved != null) classified.push({ name: "healthy positive-macro control", class: "control" });
     for (const key of DECISION_SOURCE_REGISTRY) {
       for (const mode of modes) {
-        resetLastGoodMemory();
-        resetDashboardMemory();
-        await sql("delete from source_last_good");
-        const bundle = JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
-        if (mode === "503") {
-          if (key.startsWith("protocol:")) bundle.protocols[key.slice(9)] = { ok: false, error: "503", latencyMs: 1, status: 503 };
-          else (bundle as unknown as Record<string, unknown>)[key] = { ok: false, error: "503", latencyMs: 1, status: 503 };
+        const bundle = positive(realBundle());
+        if (mode === "503" || mode === "missing-required") {
+          if (key.startsWith("protocol:")) bundle.protocols[key.slice(9)] = { ok: false, error: mode, latencyMs: 1, status: 503 };
+          else (bundle as unknown as Record<string, unknown>)[key] = { ok: false, error: mode, latencyMs: 1, status: 503 };
         } else if (key === "chains" && bundle.chains.ok) {
           const rows = structuredClone(bundle.chains.data);
           const sui = rows.find((row) => row.name === "Sui");
-          if (sui) sui.tvl = mode === "nan" ? Number.NaN : mode === "negative" ? -1 : ("1" as unknown as number);
+          if (sui && mode === "identical-duplicate") rows.push({ ...sui });
+          else if (sui && mode === "conflicting-duplicate") rows.push({ ...sui, tvl: sui.tvl + 1 });
+          else if (sui) sui.tvl = mode === "nan" ? Number.NaN : mode === "negative" ? -1 : ("1" as unknown as number);
           bundle.chains = { ok: true, data: rows, latencyMs: 1, status: 200 };
-        }
-        h.fetchAllSources.mockResolvedValueOnce(bundle);
-        const payload = (await getDashboard({})).payload;
-        const saved = savedScore(await loadSourceLastGood("decisionSafety"));
-        const offensive = payload.decision_engine.posture === "aggressive" || payload.decision_engine.posture === "selective_offense";
-        if (offensive && saved != null) {
-          offensiveSaved += 1;
-          defects += 1;
-          classified.push({ name: `${key} ${mode}`, class: "defect" });
+        } else if (mode === "identical-duplicate" && key === "yields" && bundle.yields.ok) {
+          const row = bundle.yields.data.data.find((item) => item.chain === "Sui" && item.project === "suilend");
+          if (row) bundle.yields = { ok: true, data: { data: [...bundle.yields.data.data, { ...row }] }, latencyMs: 1, status: 200 };
+        } else if (mode === "identical-duplicate" && key === "naviPools" && bundle.naviPools.ok) {
+          bundle.naviPools = { ok: true, data: { data: [...bundle.naviPools.data.data, { ...bundle.naviPools.data.data[0] }] }, latencyMs: 1, status: 200 };
+        } else if (key.startsWith("protocol:")) bundle.protocols[key.slice(9)] = { ok: false, error: mode, latencyMs: 1, status: 503 };
+        else (bundle as unknown as Record<string, unknown>)[key] = { ok: false, error: mode, latencyMs: 1, status: 503 };
+        const result = await runCase(bundle);
+        if (result.offensive && result.saved != null) {
+          const benign = mode === "identical-duplicate" ? "identical duplicates are deduplicated" : null;
+          classified.push({ name: `${key} ${mode}`, class: benign ? "benign" : "defect", rule: benign ?? undefined });
         }
       }
     }
-    console.log("round 17 sweep", { cases: DECISION_SOURCE_REGISTRY.length * modes.length + 1, offensiveSaved, defects, classified });
+    const benignCases: Array<{ name: string; rule: string; mutate: (bundle: FetchBundle) => void }> = [
+      {
+        name: "suiPct7d negative change",
+        rule: "negative percent change",
+        mutate: (bundle) => {
+          if (bundle.suiPct7d.ok) bundle.suiPct7d = { ok: true, data: { coins: { "coingecko:sui": -2.2 } }, latencyMs: 1, status: 200 };
+        },
+      },
+      {
+        name: "navi pool borrow zero",
+        rule: "zero NAVI borrow",
+        mutate: (bundle) => {
+          if (!bundle.naviPools.ok) return;
+          const data = structuredClone(bundle.naviPools.data);
+          data.data[0].borrowedAmount = 0 as never;
+          bundle.naviPools = { ok: true, data, latencyMs: 1, status: 200 };
+        },
+      },
+    ];
+    for (const item of benignCases) {
+      const bundle = positive(realBundle());
+      item.mutate(bundle);
+      const result = await runCase(bundle);
+      if (result.offensive && result.saved != null) classified.push({ name: item.name, class: "benign", rule: item.rule });
+    }
+    const controls = classified.filter((row) => row.class === "control").length;
+    const benign = classified.filter((row) => row.class === "benign");
+    const defects = classified.filter((row) => row.class === "defect").length;
+    const cases = DECISION_SOURCE_REGISTRY.length * modes.length + 1 + benignCases.length;
+    console.log("round 17 sweep", { cases, controls, benign: benign.length, defects, benignRules: benign, classified });
     expect(defects).toBe(0);
   }, 300_000);
 });
