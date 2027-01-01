@@ -42,6 +42,28 @@ export const DEFAULT_STRATEGY_ASSUMPTIONS: StrategyAssumptions = {
   target_pools: ["USDC", "SUI", "USDSUI"],
 };
 
+/** Editable assumptions are non-negative finite numbers; anything else (NaN, "", negative) becomes 0. */
+export function sanitizeAssumptionNumber(value: unknown): number {
+  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
+  return Number.isFinite(n) ? Math.max(0, n) : 0;
+}
+
+/**
+ * Share change in percentage points when one protocol's TVL grows by `tvlChangePct`
+ * and the rest of the market is held flat. The market total grows with it, so
+ * newShare = share × (1 + g) ÷ (1 + share × g), not share × (1 + g).
+ */
+export function shareChangePp(currentSharePct: number | null, tvlChangePct: number | null): number | null {
+  if (currentSharePct === null || tvlChangePct === null) return null;
+  if (!Number.isFinite(currentSharePct) || !Number.isFinite(tvlChangePct)) return null;
+  const share = currentSharePct / 100;
+  const growth = Math.max(-1, tvlChangePct / 100);
+  const denominator = 1 + share * growth;
+  if (denominator <= 0) return null;
+  const newShare = (share * (1 + growth)) / denominator;
+  return (newShare - share) * 100;
+}
+
 function scenario(
   id: "aggressive" | "conservative",
   name: string,
@@ -52,16 +74,14 @@ function scenario(
 ): StrategyScenario {
   const currentIncentive = live.navi_incentive_apy_pct;
   const delta = currentIncentive === null ? null : targetApy - currentIncentive;
+  // TVL cannot fall by more than 100%.
   const tvlChange =
-    delta === null ? null : delta * assumptions.tvl_elasticity_pct_per_incentive_pp;
+    delta === null ? null : Math.max(-100, delta * assumptions.tvl_elasticity_pct_per_incentive_pp);
   const expectedTvl =
     live.navi_tvl_usd === null || tvlChange === null
       ? null
       : live.navi_tvl_usd * (1 + tvlChange / 100);
-  const shareChange =
-    live.navi_tvl_share_pct === null || tvlChange === null
-      ? null
-      : live.navi_tvl_share_pct * (tvlChange / 100);
+  const shareChange = shareChangePp(live.navi_tvl_share_pct, tvlChange);
   const risks: string[] = [];
   if (live.nearest_cliff_days !== null && live.nearest_cliff_days <= 21) {
     risks.push(`Nearest competitor cliff in ${live.nearest_cliff_days.toFixed(1)} days`);
@@ -92,7 +112,7 @@ function scenario(
     expected_share_change_pp: shareChange,
     risks,
     formula:
-      "Estimated TVL change % = (target incentive APY − current NAVI incentive APY) × elasticity assumption; cost = daily budget × horizon days",
+      "Estimated TVL change % = (target incentive APY − current NAVI incentive APY) × elasticity assumption; share change = s(1+g) ÷ (1+s·g) − s with competitor TVL held flat; cost = daily budget × horizon days",
   };
 }
 

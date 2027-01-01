@@ -85,8 +85,8 @@ export function scoreP2a(
     return { points: 2, available: true, max: 12 };
   }
   if (days === null) return ptsUnavailable(12);
-  // A cliff that passed within the last 3 days still scores 12.
-  if (days < 0 && days >= -3) return { points: 12, available: true, max: 12 };
+  // A cliff that passed within the last 3 days still scores 12; an older one is no longer a capture window.
+  if (days < -3) return { points: 0, available: true, max: 12 };
   if (days <= 7) return { points: 12, available: true, max: 12 };
   if (days <= 14) return { points: 10, available: true, max: 12 };
   if (days <= 21) return { points: 8, available: true, max: 12 };

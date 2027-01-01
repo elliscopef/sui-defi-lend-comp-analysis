@@ -25,7 +25,7 @@ export function confirmFluidMerklCampaign(input: MerklConfirmInput): MerklConfir
   const budget =
     amount !== null && Number.isFinite(amount) ? amount / 10 ** decimals : null;
   const endUtc =
-    typeof input.endTimestamp === "number"
+    typeof input.endTimestamp === "number" && Number.isFinite(input.endTimestamp) && input.endTimestamp > 0
       ? new Date(input.endTimestamp * 1000).toISOString()
       : null;
   const endDate = endUtc ? endUtc.slice(0, 10) : null;

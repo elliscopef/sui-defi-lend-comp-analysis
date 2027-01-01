@@ -8,6 +8,7 @@ import {
   suilendBorrowedNative,
   toFiniteNumber,
 } from "./scale";
+import { coinPricesResponseSchema, validateOrFail } from "../schema";
 
 export interface OnchainPoolLiquidity {
   protocol_id: "suilend" | "fluid" | "current";
@@ -265,10 +266,11 @@ export async function fetchCoinPricesUsd(
     signal: AbortSignal.timeout(8000),
   });
   if (!res.ok) throw new Error(`DefiLlama prices HTTP ${res.status}`);
-  const json = (await res.json()) as { coins?: Record<string, { price?: number }> };
+  const checked = validateOrFail(coinPricesResponseSchema, await res.json(), "coin prices");
+  if (!checked.ok) throw new Error(checked.error);
   const out: Record<string, number> = {};
-  for (const [key, value] of Object.entries(json.coins ?? {})) {
-    if (typeof value.price === "number") {
+  for (const [key, value] of Object.entries(checked.data.coins ?? {})) {
+    if (typeof value?.price === "number" && Number.isFinite(value.price) && value.price > 0) {
       const coin = key.replace(/^sui:/, "");
       out[coin] = value.price;
       const normalized = normalizeCoinType(coin);
