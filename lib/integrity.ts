@@ -1,4 +1,4 @@
-import { parseField, parseFiniteNumber } from "./finite";
+import { parseApiNumber, parseField } from "./finite";
 
 /** Pure data-integrity helpers required by the PRISM live contract. */
 
@@ -42,7 +42,7 @@ export function protocolIdFromYieldsProject(project: string):
 /** NAVI Open API amounts are always scaled by 1e9, regardless of token.decimals. */
 export function scaleNaviAmount(raw: string | number | null | undefined): number | null {
   if (raw === null || raw === undefined || raw === "") return null;
-  const n = parseFiniteNumber(raw);
+  const n = parseApiNumber(raw);
   if (n === null || n < 0) return null;
   return n / 1e9;
 }
@@ -52,7 +52,7 @@ export function naviAmountUsd(
   price: string | number | null | undefined,
 ): number | null {
   const tokens = scaleNaviAmount(raw);
-  const px = parseFiniteNumber(price);
+  const px = parseApiNumber(price);
   if (tokens === null || px === null || px <= 0) return null;
   return tokens * px;
 }
@@ -231,13 +231,13 @@ export function wormholeSuiNetFlow(payload: {
   let inbound = 0;
   for (const tx of payload.txs ?? []) {
     if (tx.chain === 21) {
-      const volume = parseField(tx.volume, "usd");
+      const volume = parseField(tx.volume, "usd", { allowZero: true });
       if (volume === null) return { inbound: Number.NaN, outbound: Number.NaN, net: Number.NaN };
       outbound += volume;
     }
     for (const dest of tx.destinations ?? []) {
       if (dest.chain === 21) {
-        const volume = parseField(dest.volume, "usd");
+        const volume = parseField(dest.volume, "usd", { allowZero: true });
         if (volume === null) return { inbound: Number.NaN, outbound: Number.NaN, net: Number.NaN };
         inbound += volume;
       }

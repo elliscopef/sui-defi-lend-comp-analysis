@@ -284,13 +284,13 @@ export async function fetchCoinPricesUsd(
   if (!res.ok) throw new Error(`DefiLlama prices HTTP ${res.status}`);
   const checked = validateOrFail(coinPricesResponseSchema, await res.json(), "coin prices");
   if (!checked.ok) throw new Error(checked.error);
-  const out: Record<string, number | null> = {};
+  const raw: Record<string, number | null> = {};
   for (const [key, value] of Object.entries(checked.data.coins ?? {})) {
     const coin = key.replace(/^sui:/, "");
     // Keep every raw alias row, including invalid prices, so validation can reject them.
-    out[coin] = typeof value?.price === "number" ? value.price : value?.price === null ? null : Number.NaN;
+    raw[coin] = typeof value?.price === "number" ? value.price : value?.price === null ? null : Number.NaN;
   }
-  return out as Record<string, number>;
+  return raw as Record<string, number>;
 }
 
 export function indexOnchainPools(

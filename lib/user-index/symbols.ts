@@ -11,6 +11,7 @@ const SYMBOL_ALIASES: Record<string, string> = {
   WETH: "ETH",
 };
 
+/** Canonical coin type used by every price index and lookup. Leading zeros are stripped. */
 export function normalizeCoinType(raw: string | null | undefined): string | null {
   if (!raw) return null;
   let value = raw.trim();
@@ -20,6 +21,17 @@ export function normalizeCoinType(raw: string | null | undefined): string | null
   if (parts.length < 3) return value.toLowerCase();
   const addr = parts[0].replace(/^0+/, "") || "0";
   return `0x${addr.toLowerCase()}::${parts[1]}::${parts[2]}`;
+}
+
+export function priceForCoin(prices: Record<string, unknown> | null | undefined, coinType: string | null | undefined): number | null {
+  if (!prices || !coinType) return null;
+  const canonical = normalizeCoinType(coinType);
+  if (!canonical) return null;
+  for (const [key, value] of Object.entries(prices)) {
+    if ((normalizeCoinType(key) ?? key).toLowerCase() !== canonical.toLowerCase()) continue;
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+  }
+  return null;
 }
 
 export function symbolFromCoinType(coinType: string): string {

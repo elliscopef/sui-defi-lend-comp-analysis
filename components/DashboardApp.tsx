@@ -333,6 +333,7 @@ function HealthBanner({ payload }: { payload: DashboardPayload }) {
       Data health: {payload.overallStatus}
       {scanning ? " · on-chain user index still scanning" : ""}
       {bad.length ? ` · ${bad.map((s) => `${s.name} ${s.status}`).join(", ")}` : ""}
+      {(payload.sections.pools.warnings ?? []).filter((warning) => warning.startsWith("Core pool missing:")).map((warning) => ` · ${warning}`).join("")}
       {payload.meta.served_from_last_good || payload.overallStatus === "error"
         ? ` · showing last good data from ${formatEt(payload.meta.last_good_utc ?? payload.valuationTimestampUtc)}`
         : ""}

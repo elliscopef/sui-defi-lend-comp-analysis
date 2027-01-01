@@ -1,9 +1,17 @@
 import { dedupeKeyed, stableFingerprint } from "./dedupe";
 import type { FetchBundle } from "./fetch-bundle";
-import { parseField, parseFiniteNumber } from "./finite";
+import { parseApiNumber, parseField, type FieldKind } from "./finite";
+
+/** NAVI and GraphQL publish some numeric fields as strings. Other sources must use JSON numbers. */
+function apiField(value: unknown, kind: FieldKind, opts?: { allowZero?: boolean }): number | null {
+  const parsed = parseApiNumber(value);
+  if (parsed === null) return null;
+  return parseField(parsed, kind, opts);
+}
 import type { FetchResult } from "./http";
 import { PROTOCOL_FETCH_SLUGS } from "./endpoints";
 import { normalizeCoinType } from "./user-index/symbols";
+import { REQUIRED_GRAPHQL_POOL_IDS, REQUIRED_VOLO_VAULT_IDS, REQUIRED_YIELD_POOL_IDS } from "./required-members";
 
 /**
  * Every source that feeds the decision score or its confidence, directly or
@@ -53,14 +61,22 @@ const LENDING_PROTOCOL_SLUGS = new Set(["navi-lending", "suilend", "fluid-lendin
 /** Static core NAVI pools. Membership never follows whatever the last healthy run happened to contain. */
 export const CORE_NAVI_REQUIRED_SYMBOLS = ["USDC", "USDSUI", "SUI"] as const;
 export const REQUIRED_PRICE_COINS = [SUI_COIN_TYPE, USDC_COIN_TYPE] as const;
+/**
+ * Two aliases of the same coin may differ by at most this fraction.
+ * 0.5% covers ordinary feed rounding and rejects a conflicting quote.
+ */
 export const PRICE_ALIAS_TOLERANCE = 0.005;
-export const REQUIRED_MEMBER_DELIST_RUNS = 3;
+/**
+ * Core NAVI pools are never auto-delisted. Removing USDC, USDSUI, or SUI from
+ * the required set is an explicit owner change to CORE_NAVI_REQUIRED_SYMBOLS.
+ */
+export const CORE_POOL_DELISTING = "owner-only" as const;
 
 export type SourceMembership = Record<string, string[]>;
 
 export interface RequiredAbsenceState {
-  misses: Record<string, number>;
-  delisted: string[];
+  schema: 2;
+  missingSince: Record<string, string>;
 }
 
 export interface SourceValidationContext {
@@ -94,7 +110,7 @@ function historyValue(row: unknown, valueKind: "usd"): { date: number; value: nu
     totalLiquidityUSD?: unknown;
     totalCirculatingUSD?: { peggedUSD?: unknown };
   };
-  const date = parseFiniteNumber(record.date);
+  const date = parseApiNumber(record.date);
   const value =
     parseField(record.tvl, valueKind) ??
     parseField(record.totalLiquidityUSD, valueKind) ??
@@ -154,7 +170,7 @@ function wormholeComplete(data: unknown): boolean {
     txs,
     (tx) => {
       if (!tx || typeof tx !== "object") return null;
-      const chain = parseFiniteNumber((tx as { chain?: unknown }).chain);
+      const chain = parseApiNumber((tx as { chain?: unknown }).chain);
       return chain === null ? "anon" : String(chain);
     },
     (tx) => stableFingerprint(tx),
@@ -163,24 +179,24 @@ function wormholeComplete(data: unknown): boolean {
   for (const tx of deduped.rows) {
     if (!tx || typeof tx !== "object") return false;
     const row = tx as { chain?: unknown; volume?: unknown; destinations?: unknown };
-    const chain = parseFiniteNumber(row.chain);
+    const chain = parseApiNumber(row.chain);
     if (chain === 21 && parseField(row.volume, "usd") === null) return false;
-    if (row.volume !== undefined && row.volume !== null && parseField(row.volume, "usd") === null) return false;
+    if (row.volume !== undefined && row.volume !== null && parseField(row.volume, "usd", { allowZero: true }) === null) return false;
     if (row.volume === null || row.volume === "") return false;
     if (!Array.isArray(row.destinations) || row.destinations.length === 0) return false;
     const destDeduped = dedupeKeyed(
       row.destinations,
       (dest) => {
         if (!dest || typeof dest !== "object") return null;
-        const chain = parseFiniteNumber((dest as { chain?: unknown }).chain);
+        const chain = parseApiNumber((dest as { chain?: unknown }).chain);
         return chain === null ? null : String(chain);
       },
-      (dest) => String(parseField((dest as { volume?: unknown }).volume, "usd")),
+      (dest) => String(parseField((dest as { volume?: unknown }).volume, "usd", { allowZero: true })),
     );
     if (!destDeduped.ok) return false;
     for (const dest of destDeduped.rows) {
       if (!dest || typeof dest !== "object") return false;
-      if (parseField((dest as { volume?: unknown }).volume, "usd") === null) return false;
+      if (parseField((dest as { volume?: unknown }).volume, "usd", { allowZero: true }) === null) return false;
     }
   }
   return true;
@@ -198,7 +214,7 @@ function protocolSeriesComplete(data: unknown, slug: string): boolean {
     if (Array.isArray(suiSeries)) {
       const deduped = dedupeKeyed(
         suiSeries,
-        (row) => String(parseFiniteNumber((row as { date?: unknown }).date) ?? ""),
+        (row) => String(parseApiNumber((row as { date?: unknown }).date) ?? ""),
         (row) => String(parseField((row as { totalLiquidityUSD?: unknown }).totalLiquidityUSD, "usd")),
       );
       if (!deduped.ok) return false;
@@ -363,17 +379,16 @@ function naviPoolAmountsValid(row: unknown): boolean {
     oracle?: { price?: unknown };
     token?: { decimals?: unknown; price?: unknown };
   };
-  const decimals = parseFiniteNumber(item.token?.decimals);
-  const supplyRaw = parseFiniteNumber(item.totalSupplyAmount);
-  const borrowRaw = parseFiniteNumber(item.borrowedAmount);
-  const price = parseField(item.oracle?.price ?? item.token?.price, "price");
+  const decimals = parseApiNumber(item.token?.decimals);
+  const supplyRaw = apiField(item.totalSupplyAmount, "native");
+  const borrowRaw = apiField(item.borrowedAmount, "native", { allowZero: true });
+  const price = apiField(item.oracle?.price ?? item.token?.price, "price");
   if (decimals === null || decimals < 0 || decimals > 18 || supplyRaw === null || borrowRaw === null || price === null) return false;
-  if (supplyRaw < 0 || borrowRaw < 0) return false;
   const scale = 10 ** decimals;
   const supplyTokens = supplyRaw / scale;
   const borrowTokens = borrowRaw / scale;
-  if (parseField(supplyTokens, "token") === null || parseField(borrowTokens, "token") === null) return false;
-  if (parseField(supplyTokens * price, "usd") === null || parseField(borrowTokens * price, "usd") === null) return false;
+  if (parseField(supplyTokens, "token") === null || parseField(borrowTokens, "borrow") === null) return false;
+  if (parseField(supplyTokens * price, "usd") === null || parseField(borrowTokens * price, "usd", { allowZero: true }) === null) return false;
   return true;
 }
 
@@ -427,7 +442,10 @@ function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: Sou
       if (parseField(item.tvlUsd, "usd") === null) return true;
       seen.add(String(item.project));
     }
-    return REQUIRED_YIELD_PROJECTS.some((project) => !seen.has(project));
+    if (REQUIRED_YIELD_PROJECTS.some((project) => !seen.has(project))) return true;
+    const pools = new Set(deduped.rows.map((row) => String((row as { pool?: unknown }).pool ?? "")));
+    if (REQUIRED_YIELD_POOL_IDS.some((pool) => pools.has(pool)) && REQUIRED_YIELD_POOL_IDS.some((pool) => !pools.has(pool))) return true;
+    return false;
   }
   if (key === "naviPools") {
     const rows = data && typeof data === "object" ? (data as { data?: unknown }).data : null;
@@ -436,9 +454,9 @@ function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: Sou
       rows,
       (row) => String((row as { id?: unknown }).id ?? ""),
       (row) => stableFingerprint({
-        supply: parseField((row as { totalSupplyAmount?: unknown }).totalSupplyAmount, "native"),
-        borrow: parseField((row as { borrowedAmount?: unknown }).borrowedAmount, "native"),
-        price: parseField((row as { oracle?: { price?: unknown } }).oracle?.price, "price"),
+        supply: apiField((row as { totalSupplyAmount?: unknown }).totalSupplyAmount, "native"),
+        borrow: apiField((row as { borrowedAmount?: unknown }).borrowedAmount, "native", { allowZero: true }),
+        price: apiField((row as { oracle?: { price?: unknown } }).oracle?.price, "price"),
       }),
     );
     if (!deduped.ok) return true;
@@ -497,7 +515,11 @@ function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: Sou
       if (!pool || typeof pool !== "object") return true;
       const row = pool as { protocol_id?: unknown; supplied_native?: unknown; borrowed_native?: unknown };
       if (typeof row.protocol_id === "string") seen.add(row.protocol_id);
-      if (parseField(row.supplied_native, "native") === null || parseField(row.borrowed_native, "native") === null) return true;
+      const supplied = parseField(row.supplied_native, "native");
+      const borrowed = parseField(row.borrowed_native, "native", { allowZero: true });
+      // An empty optional reserve with zero supply and zero borrow is not a displayed pool.
+      if (row.supplied_native === 0 && row.borrowed_native === 0) continue;
+      if (supplied === null || borrowed === null) return true;
     }
     return REQUIRED_ONCHAIN_PROTOCOLS.some((protocol) => !seen.has(protocol));
   }
@@ -515,8 +537,8 @@ function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: Sou
     const inner = data && typeof data === "object" ? (data as { data?: Record<string, unknown> }).data : null;
     const navi = inner?.naviStorage as { asMoveObject?: { contents?: { json?: { user_info?: { size?: unknown } } } } } | undefined;
     const suilend = inner?.suilendMarket as { asMoveObject?: { contents?: { json?: { obligations?: { size?: unknown } } } } } | undefined;
-    const naviSize = parseField(navi?.asMoveObject?.contents?.json?.user_info?.size, "count");
-    const suilendSize = parseField(suilend?.asMoveObject?.contents?.json?.obligations?.size, "count");
+    const naviSize = apiField(navi?.asMoveObject?.contents?.json?.user_info?.size, "count");
+    const suilendSize = apiField(suilend?.asMoveObject?.contents?.json?.obligations?.size, "count");
     if (naviSize === null || suilendSize === null) return true;
     const alias = (navi?.asMoveObject?.contents?.json?.user_info as { sizeAlias?: unknown } | undefined)?.sizeAlias;
     if (alias !== undefined && parseField(alias, "count") !== naviSize) return true;
@@ -531,11 +553,13 @@ function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: Sou
       (node) => stableFingerprint((node as { value?: { json?: unknown } }).value?.json ?? null),
     );
     if (!deduped.ok) return true;
+    const ids = new Set(deduped.rows.map((node) => String((node as { value?: { json?: { id?: unknown } } }).value?.json?.id ?? "")));
+    if (REQUIRED_GRAPHQL_POOL_IDS.some((id) => ids.has(id)) && REQUIRED_GRAPHQL_POOL_IDS.some((id) => !ids.has(id))) return true;
     return deduped.rows.some((node) => {
       const json = (node as { value?: { json?: { id?: unknown; supply_balance?: { user_state?: { size?: unknown } }; borrow_balance?: { user_state?: { size?: unknown } } } } }).value?.json;
       if (!json || json.id === undefined) return true;
-      return parseField(json.supply_balance?.user_state?.size, "count") === null
-        || parseField(json.borrow_balance?.user_state?.size, "count") === null;
+      return apiField(json.supply_balance?.user_state?.size, "count") === null
+        || apiField(json.borrow_balance?.user_state?.size, "count") === null;
     });
   }
   if (key === "voloVaults") {
@@ -547,6 +571,8 @@ function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: Sou
       (row) => String(parseField((row as { totalStakedUsd?: unknown }).totalStakedUsd, "usd")),
     );
     if (!deduped.ok) return true;
+    const ids = new Set(deduped.rows.map((row) => String((row as { id?: unknown }).id ?? "")));
+    if (REQUIRED_VOLO_VAULT_IDS.some((id) => ids.has(id)) && REQUIRED_VOLO_VAULT_IDS.some((id) => !ids.has(id))) return true;
     return deduped.rows.some((row) => parseField((row as { totalStakedUsd?: unknown }).totalStakedUsd, "usd") === null);
   }
   if (key === "dexs") {
@@ -592,7 +618,7 @@ function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: Sou
     if (!deduped.ok) return true;
     return deduped.rows.some((row) => {
       const item = row as { amount?: unknown; dailyRewards?: unknown; apr?: unknown };
-      if (parseField(item.amount, "native") === null) return true;
+      if (apiField(item.amount, "native") === null) return true;
       if (item.dailyRewards !== undefined && item.dailyRewards !== null && parseField(item.dailyRewards, "usd") === null) return true;
       if (item.apr !== undefined && item.apr !== null && parseField(item.apr, "pct") === null && parseField(item.apr, "ratio") === null) return true;
       return false;
@@ -639,6 +665,19 @@ export function collectMembership(bundle: FetchBundle): SourceMembership {
   return members;
 }
 
+export function canonicalizePriceMap(data: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!data || typeof data !== "object") return out;
+  for (const [key, raw] of Object.entries(data as Record<string, unknown>)) {
+    const price = parseField(raw, "price");
+    const canonical = normalizeCoinType(key);
+    if (price === null || !canonical) continue;
+    out[canonical] = price;
+    out[key] = price;
+  }
+  return out;
+}
+
 function dedupeSourceData(key: string, data: unknown): unknown {
   if (key === "chains" && Array.isArray(data)) {
     const deduped = dedupeKeyed(
@@ -653,7 +692,7 @@ function dedupeSourceData(key: string, data: unknown): unknown {
       data,
       (row) => {
         const point = historyValue(row, "usd");
-        return point ? String(point.date) : parseFiniteNumber((row as { date?: unknown }).date)?.toString() ?? null;
+        return point ? String(point.date) : parseApiNumber((row as { date?: unknown }).date)?.toString() ?? null;
       },
       (row) => stableFingerprint(historyValue(row, "usd")),
     );
@@ -704,7 +743,7 @@ function dedupeSourceData(key: string, data: unknown): unknown {
     if (!Array.isArray(txs)) return data;
     const deduped = dedupeKeyed(
       txs,
-      (tx) => String(parseFiniteNumber((tx as { chain?: unknown }).chain) ?? "anon"),
+      (tx) => String(parseApiNumber((tx as { chain?: unknown }).chain) ?? "anon"),
       (tx) => stableFingerprint(tx),
     );
     return deduped.ok ? { ...(data as object), txs: deduped.rows } : data;
@@ -732,7 +771,7 @@ export function rejectEmptySources(bundle: FetchBundle, previousMembers?: Source
       }
       continue;
     }
-    const deduped = dedupeSourceData(key, result.data);
+    const deduped = key === "coinPrices" ? canonicalizePriceMap(result.data) : dedupeSourceData(key, result.data);
     const updated = { ...result, data: deduped };
     if (key.startsWith("protocol:")) {
       next.protocols[key.slice("protocol:".length)] = updated as FetchBundle["protocols"][string];

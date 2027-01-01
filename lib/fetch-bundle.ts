@@ -11,6 +11,7 @@ import {
   fetchOnchainPoolLiquidity,
 } from "./adapters/onchain-pools";
 import { beginRefreshProgress, finishRefreshProgress, tickRefreshProgress } from "./refresh-progress";
+import { priceForCoin } from "./user-index/symbols";
 import {
   bridgeAggregatorsSchema,
   dexsSchema,
@@ -472,9 +473,7 @@ export async function fetchAllSources(): Promise<FetchBundle> {
             status: 200,
           };
         }
-        const priced = requested.filter(
-          (coin) => typeof prices[coin] === "number" || typeof prices[coin.replace(/^0x/, "")] === "number",
-        );
+        const priced = requested.filter((coin) => priceForCoin(prices, coin) !== null);
         if (!priced.length) {
           return {
             ok: false as const,

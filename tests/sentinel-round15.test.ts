@@ -113,7 +113,7 @@ describe("SENTINEL round 15 membership, prices, and bounds", () => {
     expect(restarted.overallStatus).toBe("ok");
   });
 
-  it("removing a core NAVI pool stays incomplete for two runs, recovers on the third, and stays ok after restart", async () => {
+  it("removing a core NAVI pool stays incomplete and does not auto-delist", async () => {
     await coldReset();
     await run(positiveMacro(realBundle()));
     const withoutSui = () => {
@@ -130,11 +130,8 @@ describe("SENTINEL round 15 membership, prices, and bounds", () => {
     expect(first.overallStatus).toBe("partial");
     expect(second.overallStatus).toBe("partial");
     const third = await run(withoutSui());
-    expect(third.overallStatus).toBe("ok");
-    resetDashboardMemory();
-    resetLastGoodMemory();
-    const restarted = await run(withoutSui());
-    expect(restarted.overallStatus).toBe("ok");
+    expect(third.overallStatus).toBe("partial");
+    expect(third.decision_engine.confidence).toBe("degraded");
   });
 
   it.each([

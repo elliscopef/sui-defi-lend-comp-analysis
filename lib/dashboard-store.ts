@@ -13,7 +13,6 @@ import {
   missingStaticRequiredMembers,
   registryStatus,
   rejectEmptySources,
-  REQUIRED_MEMBER_DELIST_RUNS,
   type RequiredAbsenceState,
 } from "./decision-sources";
 import { parseFiniteNumber } from "./finite";
@@ -555,63 +554,59 @@ async function dropAbsentPools(
 async function loadRequiredAbsence(): Promise<RequiredAbsenceState> {
   try {
     const saved = await loadSourceLastGood("requiredAbsence");
-    const data = saved?.data as RequiredAbsenceState | undefined;
-    return {
-      misses: data?.misses && typeof data.misses === "object" ? data.misses : {},
-      delisted: Array.isArray(data?.delisted) ? data.delisted : [],
-    };
+    const data = saved?.data as { schema?: number; missingSince?: Record<string, string>; delisted?: unknown } | undefined;
+    // be4d3ab stored auto-delist flags. Drop that schema so a laundered flag cannot survive startup.
+    if (!data || data.schema !== 2 || Array.isArray(data.delisted)) {
+      const cleared: RequiredAbsenceState = { schema: 2, missingSince: {} };
+      await saveSourceLastGood("requiredAbsence", cleared, new Date().toISOString()).catch(() => undefined);
+      return cleared;
+    }
+    return { schema: 2, missingSince: data.missingSince && typeof data.missingSince === "object" ? data.missingSince : {} };
   } catch {
-    return { misses: {}, delisted: [] };
+    return { schema: 2, missingSince: {} };
   }
 }
 
-function missingRequiredNow(bundle: FetchBundle, delisted: string[]): string[] {
+function missingRequiredNow(bundle: FetchBundle): string[] {
   const missing: string[] = [];
   for (const key of DECISION_SOURCE_REGISTRY) {
     const result = key.startsWith("protocol:")
       ? bundle.protocols[key.slice("protocol:".length)]
       : (bundle as unknown as Record<string, { ok: boolean; data?: unknown }>)[key];
     if (!result?.ok) continue;
-    for (const member of missingStaticRequiredMembers(key, result.data, delisted)) missing.push(`${key}:${member}`);
+    for (const member of missingStaticRequiredMembers(key, result.data)) missing.push(`${key}:${member}`);
   }
   return missing;
 }
 
-async function ageRequiredMembers(bundle: FetchBundle, state: RequiredAbsenceState): Promise<RequiredAbsenceState> {
-  const missing = missingRequiredNow(bundle, state.delisted);
-  const presentKeys = new Set(missing);
-  const next: RequiredAbsenceState = { misses: { ...state.misses }, delisted: [...state.delisted] };
-  for (const key of Object.keys(next.misses)) {
-    if (!presentKeys.has(key)) delete next.misses[key];
-  }
-  const probeDelisted = [...next.delisted, ...missing];
-  const probe = rejectEmptySources(bundle, undefined, probeDelisted);
-  const otherwiseHealthy = registryStatus(probe, [], undefined, probeDelisted).healthy;
-  if (otherwiseHealthy) {
-    for (const member of missing) {
-      next.misses[member] = (next.misses[member] ?? 0) + 1;
-      if (next.misses[member] >= REQUIRED_MEMBER_DELIST_RUNS && !next.delisted.includes(member)) {
-        next.delisted.push(member);
-        console.log(`Required member ${member} absent for ${REQUIRED_MEMBER_DELIST_RUNS} otherwise-healthy runs; treating as delisted`);
-      }
-    }
-  }
+async function trackRequiredAbsence(bundle: FetchBundle, state: RequiredAbsenceState): Promise<RequiredAbsenceState> {
+  const missing = missingRequiredNow(bundle).filter((member) => member.startsWith("naviPools:"));
+  const now = new Date().toISOString();
+  const next: RequiredAbsenceState = { schema: 2, missingSince: {} };
+  for (const member of missing) next.missingSince[member] = state.missingSince[member] ?? now;
   try {
-    await saveSourceLastGood("requiredAbsence", next, new Date().toISOString());
+    await saveSourceLastGood("requiredAbsence", next, now);
   } catch {
-    // Aging still applies in memory for this process if the store write fails.
+    // The warning still uses the in-memory absence time if the store write fails.
   }
   return next;
 }
 
+export function corePoolMissingWarnings(state: RequiredAbsenceState): string[] {
+  return Object.entries(state.missingSince).map(([member, since]) => {
+    const coin = member.slice("naviPools:".length);
+    return `Core pool missing: ${coin} since ${since}`;
+  });
+}
+
 async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promise<DashboardPayload> {
   const rawFetched = await fetchAllSources();
-  const aged = await ageRequiredMembers(rawFetched, await loadRequiredAbsence());
+  const aged = await trackRequiredAbsence(rawFetched, await loadRequiredAbsence());
   const freshPriceCoins =
     rawFetched.coinPrices.ok && rawFetched.coinPrices.data && typeof rawFetched.coinPrices.data === "object"
       ? Object.keys(rawFetched.coinPrices.data)
       : [];
-  const fetched = rejectEmptySources(rawFetched, undefined, aged.delisted);
+  const fetched = rejectEmptySources(rawFetched);
   const fetchedAt = new Date().toISOString();
   registryHealthy = false;
   let storeStatus: "live" | "degraded" = "live";
@@ -713,8 +708,8 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
   if (merged.meta.served_from_last_good || Object.values(merged.sections).some((section) => section.status === "degraded")) {
     merged = rescoreDecisionFromPayload(merged, safety);
   }
-  const registry = registryStatus(fetched, staleKeys, undefined, aged.delisted);
-  const freshMissingRequired = missingRequiredNow(rawFetched, aged.delisted);
+  const registry = registryStatus(fetched, staleKeys);
+  const freshMissingRequired = missingRequiredNow(rawFetched);
   const inputsComplete = decisionInputsComplete(merged);
   registryHealthy = registry.healthy && inputsComplete && !merged.meta.served_from_last_good && freshMissingRequired.length === 0;
   if (!registryHealthy) {
@@ -729,6 +724,45 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
     merged.overallStatus === "ok"
   ) {
     merged.overallStatus = "partial";
+  }
+  const coreWarnings = corePoolMissingWarnings(aged);
+  if (coreWarnings.length) {
+    merged.sections.pools.warnings = [...(merged.sections.pools.warnings ?? []), ...coreWarnings];
+    merged.sections.pools.status = "degraded";
+    merged.overallStatus = "partial";
+    merged.decision_engine = {
+      ...merged.decision_engine,
+      confidence: "degraded",
+      score: merged.decision_engine.score !== null && merged.decision_engine.score > 54.9 ? 54.9 : merged.decision_engine.score,
+      posture:
+        merged.decision_engine.posture === "aggressive" || merged.decision_engine.posture === "selective_offense"
+          ? "balanced"
+          : merged.decision_engine.posture,
+    };
+  }
+  const nullUsd = (merged.sections.pools.data ?? []).filter(
+    (row) => row.supplied_usd.value === null || row.borrows_usd.value === null,
+  );
+  if (nullUsd.length) {
+    merged.sections.pools.data = (merged.sections.pools.data ?? []).map((row) =>
+      row.supplied_usd.value === null || row.borrows_usd.value === null ? markStale(row) : row,
+    );
+    merged.sections.pools.status = "degraded";
+    merged.sections.pools.warnings = [
+      ...(merged.sections.pools.warnings ?? []),
+      `Pool USD unavailable: ${nullUsd.map((row) => row.pool_label).join(", ")}`,
+    ];
+    merged.overallStatus = "partial";
+    merged.decision_engine = {
+      ...merged.decision_engine,
+      confidence: "degraded",
+      score: merged.decision_engine.score !== null && merged.decision_engine.score > 54.9 ? 54.9 : merged.decision_engine.score,
+      posture:
+        merged.decision_engine.posture === "aggressive" || merged.decision_engine.posture === "selective_offense"
+          ? "balanced"
+          : merged.decision_engine.posture,
+    };
+    registryHealthy = false;
   }
   merged = attachStoreHealth(merged, storeStatus, fetchedAt);
   if (!baselineMayBeSaved(merged, registryHealthy) && merged.overallStatus === "ok") {
