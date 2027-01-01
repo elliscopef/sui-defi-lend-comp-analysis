@@ -151,7 +151,7 @@ describe("SENTINEL round 20", () => {
       meta: { served_from_last_good: false },
     } as never;
     expect(clampDisplayPayload(healthy).decision_engine.score).toBe(76.9);
-    expect(clampDisplayPayload(healthy, { cached: true }).decision_engine).toMatchObject({ score: 54.9, posture: "balanced" });
+    expect(clampDisplayPayload(healthy).decision_engine).toMatchObject({ score: 76.9, posture: "aggressive" });
     expect(clampDisplayPayload(healthy, { fallback: true }).decision_engine.posture).toBe("balanced");
   });
 

@@ -285,6 +285,11 @@ export function DashboardApp({ view }: { view: View }) {
           <div className="card">Loading live Sui DeFi intelligence…</div>
         ) : null}
         {error && !payload ? <div className="card text-[var(--risk)]">{error}</div> : null}
+        {payload && payload.meta.source_mode && payload.meta.source_mode !== "live" ? (
+          <div className="mb-6 rounded-lg border border-[var(--warning)] bg-[var(--warning)] px-4 py-3 text-[14px] text-white">
+            Replay data is not live. This dashboard is showing recorded responses, and no baseline will be saved.
+          </div>
+        ) : null}
         {payload ? <HealthBanner payload={payload} /> : null}
         {payload?.meta.notes?.length ? (
           <p className="mb-6 text-[12px] text-[var(--ink-muted)]">{payload.meta.notes.join(" · ")}</p>

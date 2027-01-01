@@ -111,6 +111,9 @@ export const CORE_NAVI_OVERRIDE_KEYS = [
   "naviPools:USDC",
   "naviPools:USDSUI",
   "naviPools:SUI",
+  "naviPools:0",
+  "naviPools:10",
+  "naviPools:34",
   "graphqlPools:0",
   "graphqlPools:10",
   "graphqlPools:34",
@@ -196,12 +199,7 @@ export function knownOverrideKeys(): Set<string> {
   for (const id of REQUIRED_VOLO_VAULT_IDS) keys.add(`voloVaults:${id}`);
   for (const id of REQUIRED_GRAPHQL_POOL_IDS) keys.add(`graphqlPools:${id}`);
   for (const id of CORE_NAVI_OVERRIDE_KEYS) keys.add(id);
-  for (const symbol of [
-    "SUI", "WUSDC", "WUSDT", "WETH", "CETUS", "VSUI", "HASUI", "NAVX", "WBTC", "AUSD",
-    "USDC", "SUIETH", "USDY", "NS", "STBTC", "DEEP", "FDUSD", "BLUE", "BUCK", "SUIUSDT",
-    "STSUI", "LBTC", "SOL", "WAL", "HAEDAL", "XBTC", "IKA", "ENZOBTC", "MBTC", "YBTC.B",
-    "XAUM", "SUIUSDE", "USDSUI",
-  ]) keys.add(`naviPools:${symbol}`);
+  for (let id = 0; id <= 34; id += 1) keys.add(`naviPools:${id}`);
   keys.add("chains:Sui");
   for (const slug of ["navi-lending", "suilend", "fluid-lending", "current-lending"]) {
     keys.add(`fees:${slug}`);

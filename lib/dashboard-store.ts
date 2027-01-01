@@ -27,6 +27,8 @@ import {
 import { isPersistablePriceMap, mergeCoinPrices } from "./price-fallback";
 import { normalizeCoinType } from "./user-index/symbols";
 import { readRequiredIdOverrides, REQUIRED_YIELD_POOL_IDS } from "./required-members";
+import { replayEnabled } from "./http-replay";
+import { assertNoReplayInProduction } from "./replay-guard";
 import { ensureUserIndexStarted } from "./user-index/store";
 import type { DashboardPayload, PoolRow, ProtocolRow } from "./types";
 
@@ -355,13 +357,14 @@ function logStartupEnv(): void {
   });
 }
 
-/** Last display rule. Degraded, partial, cached, and fallback payloads cannot stay offensive. */
+/** Last display rule. Only degraded, partial, not-ok, and last-good or exception fallbacks are clamped. */
 export function clampDisplayPayload(
   payload: DashboardPayload,
-  opts: { cached?: boolean; fallback?: boolean } = {},
+  opts: { fallback?: boolean } = {},
 ): DashboardPayload {
-  const cachedOrFallback = Boolean(opts.cached || opts.fallback || payload.meta.served_from_last_good);
-  if (payload.overallStatus === "ok" && payload.decision_engine.confidence !== "degraded" && !cachedOrFallback) {
+  const fallback = Boolean(opts.fallback || payload.meta.served_from_last_good);
+  const degraded = payload.decision_engine.confidence === "degraded";
+  if (payload.overallStatus === "ok" && !degraded && !fallback) {
     return payload;
   }
   const score = payload.decision_engine.score;
@@ -512,6 +515,7 @@ function decisionInputsComplete(payload: DashboardPayload): boolean {
  */
 export function baselineMayBeSaved(payload: DashboardPayload, registryHealthyRun: boolean): boolean {
   if (!registryHealthyRun) return false;
+  if (payload.meta.source_mode === "replay") return false;
   if (payload.overallStatus !== "ok") return false;
   if (payload.decision_engine.confidence === "degraded") return false;
   if (payload.meta.served_from_last_good) return false;
@@ -585,7 +589,7 @@ async function dropAbsentPools(
     counts = memoryAbsence;
   }
   const next: Record<string, number> = {};
-  const requiredPoolIds = new Set<string>([...REQUIRED_YIELD_POOL_IDS, "navi-0", "navi-10", "navi-34"]);
+  const requiredPoolIds = new Set<string>([...REQUIRED_YIELD_POOL_IDS, ...Array.from({ length: 35 }, (_, id) => `navi-${id}`)]);
   const kept = merged.sections.pools.data.filter((row) => {
     if (freshIds.has(row.pool_id)) return true;
     // Required pools never age out. Retirement is only via REQUIRED_ID_OVERRIDES.
@@ -657,7 +661,8 @@ async function trackRequiredAbsence(bundle: FetchBundle, state: RequiredAbsenceS
 
 export function corePoolMissingWarnings(state: RequiredAbsenceState): string[] {
   return Object.entries(state.missingSince).map(([member, since]) => {
-    const coin = member.slice("naviPools:".length);
+    const id = member.slice("naviPools:".length);
+    const coin = id === "0" ? "SUI" : id === "10" ? "USDC" : id === "34" ? "USDSUI" : id;
     return `Core pool missing: ${coin} since ${since}`;
   });
 }
@@ -682,7 +687,7 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
     staleCoins = priced.staleCoins;
     if (priced.stale) staleKeys.push("coinPrices");
     const entries = sourceEntries(fetched).filter(([key]) => key !== "coinPrices");
-    await persistSuccessfulSources(entries, fetchedAt);
+    if (!replayEnabled()) await persistSuccessfulSources(entries, fetchedAt);
     const restored = await restoreBundle(working);
     working = restored.bundle;
     staleKeys = [...new Set([...staleKeys, ...restored.staleKeys])];
@@ -845,8 +850,9 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
     };
     registryHealthy = false;
   }
+  merged.meta.source_mode = replayEnabled() ? "replay" : "live";
   merged = attachStoreHealth(merged, storeStatus, fetchedAt);
-  if (!baselineMayBeSaved(merged, registryHealthy) && merged.overallStatus === "ok") {
+  if (!baselineMayBeSaved(merged, registryHealthy) && merged.overallStatus === "ok" && merged.meta.source_mode !== "replay") {
     merged.overallStatus = "partial";
     merged.decision_engine = { ...merged.decision_engine, confidence: "degraded" };
     merged = attachStoreHealth(merged, storeStatus, fetchedAt);
@@ -887,6 +893,7 @@ export async function getDashboard(opts: {
   trigger?: "manual" | "auto" | "initial";
 }): Promise<{ payload: DashboardPayload; cooldown: boolean; cooldownRemainingMs: number }> {
   ensureUserIndexStarted();
+  assertNoReplayInProduction();
   logStartupEnv();
   const refresh = Boolean(opts.refresh);
   const trigger = opts.trigger ?? (refresh ? "manual" : cache ? "auto" : "initial");
@@ -904,7 +911,7 @@ export async function getDashboard(opts: {
               cooldown_remaining_ms: COOLDOWN_MS - elapsed,
             },
           },
-        }), { cached: true }),
+        })),
         cooldown: true,
         cooldownRemainingMs: COOLDOWN_MS - elapsed,
       };
@@ -917,12 +924,12 @@ export async function getDashboard(opts: {
         ...cache.payload.meta,
         sources: cache.payload.meta.sources.map((s) => ({ ...s, cache_age_s: age })),
       },
-    }), { cached: true });
+    }));
     return { payload, cooldown: false, cooldownRemainingMs: 0 };
   }
 
   if (inflight) {
-    const payload = clampDisplayPayload(applyUserIndex(await inflight), { cached: true });
+    const payload = clampDisplayPayload(applyUserIndex(await inflight));
     return { payload, cooldown: false, cooldownRemainingMs: 0 };
   }
 

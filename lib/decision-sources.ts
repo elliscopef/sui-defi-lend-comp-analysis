@@ -71,12 +71,13 @@ const LENDING_PROTOCOL_SLUGS = new Set(["navi-lending", "suilend", "fluid-lendin
 /** Static core NAVI pools. Membership never follows whatever the last healthy run happened to contain. */
 export const CORE_NAVI_REQUIRED_SYMBOLS = ["USDC", "USDSUI", "SUI"] as const;
 /** Every NAVI pool displayed on the 2027-01-01 capture. Only the core pools cannot be overridden. */
-export const REQUIRED_NAVI_POOL_SYMBOLS = [
-  "SUI", "WUSDC", "WUSDT", "WETH", "CETUS", "VSUI", "HASUI", "NAVX", "WBTC", "AUSD",
-  "USDC", "SUIETH", "USDY", "NS", "STBTC", "DEEP", "FDUSD", "BLUE", "BUCK", "SUIUSDT",
-  "STSUI", "LBTC", "SOL", "WAL", "HAEDAL", "XBTC", "IKA", "ENZOBTC", "MBTC", "YBTC.B",
-  "XAUM", "SUIUSDE", "USDSUI",
+export const REQUIRED_NAVI_POOL_IDS = [
+  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+  "10", "11", "12", "13", "14", "15", "16", "17", "18", "19",
+  "20", "21", "22", "23", "24", "25", "26", "27", "28", "29",
+  "30", "31", "32", "33", "34",
 ] as const;
+export const REQUIRED_NAVI_POOL_SYMBOLS = REQUIRED_NAVI_POOL_IDS;
 export const USDSUI_COIN_TYPE = "0x44f838219cf67b058f3b37907b655f226153c18e33dfcd0da559a844fea9b1c1::usdsui::USDSUI";
 export const REQUIRED_PRICE_COINS = [SUI_COIN_TYPE, USDC_COIN_TYPE, USDSUI_COIN_TYPE] as const;
 /** Live token supplies captured for per-token bounds. A value at or above 1000x live fails. */
@@ -334,8 +335,8 @@ export function presentRequiredMembers(key: string, data: unknown): string[] {
   if (key === "naviPools") {
     const rows = data && typeof data === "object" ? (data as { data?: Array<{ token?: { symbol?: string } }> }).data : null;
     if (!Array.isArray(rows)) return [];
-    const symbols = new Set(rows.map((row) => String(row.token?.symbol ?? "").toUpperCase()));
-    return required.filter((symbol) => symbols.has(symbol.toUpperCase()));
+    const ids = new Set(rows.filter((row) => row && typeof row === "object").map((row) => String((row as { id?: unknown }).id ?? "")));
+    return required.filter((id) => ids.has(id));
   }
   if (key === "coinPrices") {
     if (!data || typeof data !== "object") return [];

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { assertNoReplayInProduction } from "./replay-guard";
 
 interface RecordedCall {
   method: string;
@@ -21,6 +22,7 @@ function records(): RecordedCall[] {
 }
 
 export function replayEnabled(): boolean {
+  assertNoReplayInProduction();
   return Boolean(process.env.HTTP_REPLAY_DIR?.trim());
 }
 

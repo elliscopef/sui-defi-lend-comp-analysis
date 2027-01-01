@@ -1,4 +1,4 @@
-import { REQUIRED_NAVI_POOL_SYMBOLS } from "../lib/decision-sources";
+import { REQUIRED_NAVI_POOL_IDS } from "../lib/decision-sources";
 import { REQUIRED_ONCHAIN_POOL_IDS, REQUIRED_YIELD_POOL_IDS } from "../lib/required-members";
 import type { FetchBundle } from "../lib/fetch-bundle";
 
@@ -41,12 +41,12 @@ export function withRequiredCompetitorPools(bundle: FetchBundle): FetchBundle {
     };
   }
   if (bundle.naviPools.ok) {
-    const have = new Set(bundle.naviPools.data.data.map((row) => String(row.token?.symbol ?? "").toUpperCase()));
-    const extra = REQUIRED_NAVI_POOL_SYMBOLS.filter((symbol) => !have.has(symbol)).map((symbol, index) => ({
-      id: 1000 + index,
+    const have = new Set(bundle.naviPools.data.data.map((row) => String(row.id)));
+    const extra = REQUIRED_NAVI_POOL_IDS.filter((id) => !have.has(id)).map((id) => ({
+      id: Number(id),
       totalSupplyAmount: "1000000000",
       borrowedAmount: "0",
-      token: { symbol, decimals: 9, coinType: "0x2::sui::SUI", price: 1 },
+      token: { symbol: `STUB${id}`, decimals: 9, coinType: "0x2::sui::SUI", price: 1 },
       oracle: { price: "1" },
     }));
     bundle.naviPools = { ...bundle.naviPools, data: { data: [...bundle.naviPools.data.data, ...extra] } };
@@ -55,14 +55,19 @@ export function withRequiredCompetitorPools(bundle: FetchBundle): FetchBundle {
     const data = bundle.naviStats.data.data ?? {};
     bundle.naviStats = {
       ...bundle.naviStats,
-      data: { ...bundle.naviStats.data, data: { averageUtilization: 0.4, interactionUserAmount: 1, ...data } as typeof data },
+      data: { ...bundle.naviStats.data, data: { tvl: 1, userAmount: 1, averageUtilization: 0.4, interactionUserAmount: 1, ...data } as typeof data },
     };
   }
-  if (bundle.dexs.ok && (bundle.dexs.data as { total30d?: number }).total30d === undefined) {
-    bundle.dexs = { ...bundle.dexs, data: { ...bundle.dexs.data, total30d: 1 } as typeof bundle.dexs.data };
+  if (bundle.dexs.ok) {
+    const dexs = bundle.dexs.data as { total30d?: number; total24h?: number };
+    bundle.dexs = { ...bundle.dexs, data: { ...bundle.dexs.data, total24h: dexs.total24h ?? 1, total30d: dexs.total30d ?? 1 } as typeof bundle.dexs.data };
   }
-  if (bundle.bridgeAggregators.ok && bundle.bridgeAggregators.data.total24h === undefined) {
-    bundle.bridgeAggregators = { ...bundle.bridgeAggregators, data: { ...bundle.bridgeAggregators.data, total24h: 1 } };
+  if (bundle.bridgeAggregators.ok) {
+    const bridge = bundle.bridgeAggregators.data as { total24h?: number; total7d?: number; total30d?: number };
+    bundle.bridgeAggregators = {
+      ...bundle.bridgeAggregators,
+      data: { ...bundle.bridgeAggregators.data, total24h: bridge.total24h ?? 1, total7d: bridge.total7d ?? 1, total30d: bridge.total30d ?? 1 },
+    };
   }
   if (bundle.voloVaults.ok) {
     bundle.voloVaults = {

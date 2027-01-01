@@ -164,7 +164,7 @@ describe("SENTINEL round 17 live replay and bounds", () => {
     h.fetchAllSources.mockResolvedValueOnce(outage);
     await getDashboard({});
     const saved = await loadSourceLastGood("requiredAbsence");
-    const stamp = (saved?.data as { missingSince?: Record<string, string> }).missingSince?.["naviPools:SUI"];
+    const stamp = (saved?.data as { missingSince?: Record<string, string> }).missingSince?.["naviPools:0"];
     expect(stamp).toBeTruthy();
     expect(since).toContain(stamp ?? "");
   }, 20_000);
@@ -228,7 +228,7 @@ describe("SENTINEL round 17 live replay and bounds", () => {
 
   it("counts the required set exactly", () => {
     const rows = DECISION_SOURCE_REGISTRY.flatMap((key) => staticRequiredMembers(key).map((id) => `${key}:${id}`));
-    expect(rows).toHaveLength(136);
+    expect(rows).toHaveLength(138);
     expect(rows).toContain("yields:f57bcee2-9eac-565b-a9a9-88c15e040196");
     expect(rows).toContain("onchainPools:suilend:SSUI");
     expect(rows).not.toContain("yields:suilend");
@@ -238,9 +238,9 @@ describe("SENTINEL round 17 live replay and bounds", () => {
     const previous = process.env.REQUIRED_ID_OVERRIDES;
     process.env.REQUIRED_ID_OVERRIDES = JSON.stringify({ "naviPools:SUI": "retired" });
     try {
-      expect(staticRequiredMembers("naviPools")).toHaveLength(33);
-      expect(staticRequiredMembers("naviPools")).toContain("SUI");
-      expect(staticRequiredMembers("naviPools")).toContain("WAL");
+      expect(staticRequiredMembers("naviPools")).toHaveLength(35);
+      expect(staticRequiredMembers("naviPools")).toContain("0");
+      expect(staticRequiredMembers("naviPools")).toContain("24");
     } finally {
       if (previous === undefined) delete process.env.REQUIRED_ID_OVERRIDES;
       else process.env.REQUIRED_ID_OVERRIDES = previous;
