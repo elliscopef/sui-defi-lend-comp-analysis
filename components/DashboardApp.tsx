@@ -80,7 +80,7 @@ export function DashboardApp({ view }: { view: View }) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [refreshLabel, setRefreshLabel] = useState("↻ Refresh Live Data");
+  const [refreshLabel, setRefreshLabel] = useState("↻ Refresh Data");
   const [buildInfo, setBuildInfo] = useState<{ commit: string; built_at_utc: string | null } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [privacy, setPrivacy] = useState(false);
@@ -141,12 +141,13 @@ export function DashboardApp({ view }: { view: View }) {
       }
       setPayload(json);
       setError(null);
+      if (!refresh) setRefreshLabel(json.meta.source_mode === "replay" ? "↻ Refresh Replay Data" : "↻ Refresh Live Data");
       if (refresh) {
         setRefreshLabel(
           `✓ Updated ${json.meta.refresh.sources_done}/${json.meta.refresh.sources_total}`,
         );
         setToast(`${json.meta.source_mode === "replay" ? "Replay" : "Live"} data updated · ${formatEt(json.valuationTimestampUtc)}`);
-        window.setTimeout(() => setRefreshLabel("↻ Refresh Live Data"), 3000);
+        window.setTimeout(() => setRefreshLabel(json.meta.source_mode === "replay" ? "↻ Refresh Replay Data" : "↻ Refresh Live Data"), 3000);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Refresh failed");
@@ -239,7 +240,7 @@ export function DashboardApp({ view }: { view: View }) {
               type="button"
               disabled={refreshing}
               onClick={() => void load(true)}
-              aria-label="Refresh live data"
+              aria-label={payload?.meta.source_mode === "replay" ? "Refresh replay data" : "Refresh live data"}
               className="h-9 whitespace-nowrap rounded-lg bg-[#0DC3A4] px-3 text-[13px] text-[#0A1714] hover:bg-[#15806C] hover:text-[#FCFCFC] disabled:opacity-60"
             >
               {refreshLabel}
