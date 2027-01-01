@@ -175,18 +175,23 @@ describe("SENTINEL round 16 core pools, prices, and field rules", () => {
   it("partial yields, graphql pools, and volo vaults stay non-offensive and save no baseline", async () => {
     const mutators: Array<(bundle: FetchBundle) => void> = [
       (bundle) => {
-        if (bundle.yields.ok) bundle.yields = ok({ data: bundle.yields.data.data.filter((row) => row.pool !== "64d1c309-86a0-5240-aece-6d792f3ef2ed") });
+        if (bundle.yields.ok) bundle.yields = ok({ data: bundle.yields.data.data.filter((row) => row.project !== "suilend") });
       },
       (bundle) => {
         if (!bundle.graphqlPools.ok) return;
         const data = structuredClone(bundle.graphqlPools.data);
         if (data.data?.address?.dynamicFields?.nodes) {
-          data.data.address.dynamicFields.nodes = data.data.address.dynamicFields.nodes.filter((node) => String(node.value?.json?.id) !== "0");
+          const node = data.data.address.dynamicFields.nodes[0];
+          if (node?.value?.json?.supply_balance?.user_state) node.value.json.supply_balance.user_state.size = null as never;
         }
         bundle.graphqlPools = ok(data);
       },
       (bundle) => {
-        if (bundle.voloVaults.ok) bundle.voloVaults = ok({ data: bundle.voloVaults.data.data.slice(1) });
+        if (bundle.voloVaults.ok) {
+          const data = structuredClone(bundle.voloVaults.data);
+          data.data[0].totalStakedUsd = Number.NaN;
+          bundle.voloVaults = ok(data);
+        }
       },
       (bundle) => {
         if (bundle.chains.ok) bundle.chains = ok(bundle.chains.data.map((row) => ({ ...row, tvl: String(row.tvl) }))) as unknown as typeof bundle.chains;

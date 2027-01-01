@@ -198,7 +198,7 @@ function applyDuplicate(bundle: FetchBundle, key: string, conflicting: boolean) 
   } else if (key === "fees" || key === "revenue") {
     const data = current.data as { protocols: Array<{ slug?: string; total30d?: number }> };
     const navi = data.protocols.find((row) => row.slug === "navi-lending");
-    setSource(bundle, key, ok({ protocols: [...data.protocols, { slug: "navi-lending", total30d: conflicting ? (navi?.total30d ?? 1) + 9 : navi?.total30d }] }));
+    setSource(bundle, key, ok({ protocols: [...data.protocols, { ...navi, slug: "navi-lending", total30d: conflicting ? (navi?.total30d ?? 1) + 9 : navi?.total30d }] }));
   } else if (key === "yields") {
     const data = structuredClone(current.data) as { data: Array<Record<string, unknown>> };
     const row = data.data.find((item) => item.chain === "Sui" && item.project === "suilend");

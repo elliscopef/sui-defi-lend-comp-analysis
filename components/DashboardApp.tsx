@@ -1600,6 +1600,16 @@ function MethodologyView({ payload }: { payload: DashboardPayload }) {
       </section>
 
       <section className="card text-[14px] leading-6">
+        <div className="micro mb-3">Required ids and owner overrides</div>
+        <p>
+          The required set is the required protocols, the core NAVI pools USDC, USDSUI, and SUI, and the required coins
+          SUI, USDC, and USDSUI. Other rows are optional but must still be well formed. To retire or replace a required
+          id without a code change, set REQUIRED_ID_OVERRIDES to a JSON object such as
+          {"{\"naviPools:SUI\":null}"}. A null value retires that id. Core-pool delisting is not automatic.
+        </p>
+      </section>
+
+      <section className="card text-[14px] leading-6">
         <div className="micro mb-3">Scope, utilization, and dedup</div>
         <p>
           Head-to-head TVL is lending-only for every protocol. NAVI Lending uses DefiLlama navi-lending Sui TVL.

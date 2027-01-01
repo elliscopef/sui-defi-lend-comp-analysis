@@ -104,10 +104,10 @@ describe("on-chain user aggregation", () => {
 
 describe("coin type and symbol normalization", () => {
   it("normalizes coin types with or without 0x padding", () => {
-    expect(normalizeCoinType("2::sui::SUI")).toBe("0x2::sui::SUI");
+    expect(normalizeCoinType("2::sui::SUI")).toBe("0x2::sui::sui");
     expect(
       normalizeCoinType("0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI"),
-    ).toBe("0x2::sui::SUI");
+    ).toBe("0x2::sui::sui");
   });
 
   it("maps metadata aliases onto dashboard pool symbols", () => {

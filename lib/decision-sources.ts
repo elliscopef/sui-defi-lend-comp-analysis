@@ -2,6 +2,8 @@ import { dedupeKeyed, stableFingerprint } from "./dedupe";
 import type { FetchBundle } from "./fetch-bundle";
 import { parseApiNumber, parseField, type FieldKind } from "./finite";
 
+const FIELD_BOUNDS_TOKEN_MAX = 1e15;
+
 /** NAVI and GraphQL publish some numeric fields as strings. Other sources must use JSON numbers. */
 function apiField(value: unknown, kind: FieldKind, opts?: { allowZero?: boolean }): number | null {
   const parsed = parseApiNumber(value);
@@ -11,7 +13,7 @@ function apiField(value: unknown, kind: FieldKind, opts?: { allowZero?: boolean 
 import type { FetchResult } from "./http";
 import { PROTOCOL_FETCH_SLUGS } from "./endpoints";
 import { normalizeCoinType } from "./user-index/symbols";
-import { REQUIRED_GRAPHQL_POOL_IDS, REQUIRED_VOLO_VAULT_IDS, REQUIRED_YIELD_POOL_IDS } from "./required-members";
+import { applyRequiredIdOverrides } from "./required-members";
 
 /**
  * Every source that feeds the decision score or its confidence, directly or
@@ -60,7 +62,15 @@ const REQUIRED_YIELD_PROJECTS = ["suilend", "fluid-lending", "current"] as const
 const LENDING_PROTOCOL_SLUGS = new Set(["navi-lending", "suilend", "fluid-lending", "current-lending"]);
 /** Static core NAVI pools. Membership never follows whatever the last healthy run happened to contain. */
 export const CORE_NAVI_REQUIRED_SYMBOLS = ["USDC", "USDSUI", "SUI"] as const;
-export const REQUIRED_PRICE_COINS = [SUI_COIN_TYPE, USDC_COIN_TYPE] as const;
+export const USDSUI_COIN_TYPE = "0x44f838219cf67b058f3b37907b655f226153c18e33dfcd0da559a844fea9b1c1::usdsui::usdsui";
+export const REQUIRED_PRICE_COINS = [SUI_COIN_TYPE, USDC_COIN_TYPE, USDSUI_COIN_TYPE] as const;
+/** Live token supplies captured for per-token bounds. A value at or above 1000x live fails. */
+export const LIVE_TOKEN_SUPPLY: Record<string, number> = {
+  NAVX: 245_848_826.86088705,
+  DEEP: 243_021_392_731.4609,
+  WAL: 100_729_458.66502139,
+};
+export const TOKEN_BOUND_MULTIPLE = 1000;
 /**
  * Two aliases of the same coin may differ by at most this fraction.
  * 0.5% covers ordinary feed rounding and rejects a conflicting quote.
@@ -153,9 +163,13 @@ function overviewHasRequiredRows(data: unknown): boolean {
   const deduped = dedupeKeyed(
     keyed,
     (row) => String(row.slug),
-    (row) => String(parseField(row.total30d, "usd")),
+    (row) => stableFingerprint(row),
   );
   if (!deduped.ok) return false;
+  for (const row of deduped.rows) {
+    if (row.total30d === undefined || row.total30d === null) continue;
+    if (parseField(row.total30d, "usd", { allowZero: true }) === null) return false;
+  }
   for (const slug of REQUIRED_PROTOCOL_SLUGS) {
     const hit = deduped.rows.find((row) => row.slug === slug);
     if (!hit || parseField(hit.total30d, "usd") === null) return false;
@@ -260,6 +274,7 @@ function coinPricesComplete(data: unknown): boolean {
   const byCanonical = new Map<string, number>();
   let suiPrice: number | null = null;
   let usdcPrice: number | null = null;
+  let usdsuiPrice: number | null = null;
   for (const [key, raw] of entries) {
     const price = parseField(raw, "price");
     if (price === null) return false;
@@ -272,21 +287,22 @@ function coinPricesComplete(data: unknown): boolean {
       suiPrice = price;
     }
     if (isUsdcPriceKey(key)) usdcPrice = price;
+    if ((normalizeCoinType(key) ?? key) === USDSUI_COIN_TYPE) usdsuiPrice = price;
   }
-  // SUI and USDC are hard requirements. Other pool coins may fall back per coin
-  // so a missing price marks only the pools that use that coin.
-  return suiPrice !== null && usdcPrice !== null;
+  // SUI, USDC, and USDSUI are hard requirements. Other pool coins may fall back per coin.
+  return suiPrice !== null && usdcPrice !== null && usdsuiPrice !== null;
 }
 
 export function staticRequiredMembers(key: string): string[] {
-  if (key === "chains") return ["Sui"];
-  if (key === "fees" || key === "revenue") return [...REQUIRED_PROTOCOL_SLUGS];
-  if (key === "yields") return [...REQUIRED_YIELD_PROJECTS];
-  if (key === "naviPools") return [...CORE_NAVI_REQUIRED_SYMBOLS];
-  if (key === "onchainPools") return [...REQUIRED_ONCHAIN_PROTOCOLS];
-  if (key === "coinPrices") return [...REQUIRED_PRICE_COINS];
-  if (key.startsWith("protocol:")) return [key];
-  return [];
+  let ids: string[] = [];
+  if (key === "chains") ids = ["Sui"];
+  else if (key === "fees" || key === "revenue") ids = [...REQUIRED_PROTOCOL_SLUGS];
+  else if (key === "yields") ids = [...REQUIRED_YIELD_PROJECTS];
+  else if (key === "naviPools") ids = [...CORE_NAVI_REQUIRED_SYMBOLS];
+  else if (key === "onchainPools") ids = [...REQUIRED_ONCHAIN_PROTOCOLS];
+  else if (key === "coinPrices") ids = [...REQUIRED_PRICE_COINS];
+  else if (key.startsWith("protocol:")) ids = [key];
+  return applyRequiredIdOverrides(ids.map((id) => `${key}:${id}`)).map((id) => id.slice(key.length + 1));
 }
 
 export function presentRequiredMembers(key: string, data: unknown): string[] {
@@ -387,6 +403,10 @@ function naviPoolAmountsValid(row: unknown): boolean {
   const scale = 10 ** decimals;
   const supplyTokens = supplyRaw / scale;
   const borrowTokens = borrowRaw / scale;
+  const symbol = String((row as { token?: { symbol?: string } }).token?.symbol ?? "").toUpperCase();
+  const live = LIVE_TOKEN_SUPPLY[symbol];
+  const tokenCap = live ? live * TOKEN_BOUND_MULTIPLE : FIELD_BOUNDS_TOKEN_MAX;
+  if (supplyTokens >= tokenCap || borrowTokens >= tokenCap) return false;
   if (parseField(supplyTokens, "token") === null || parseField(borrowTokens, "borrow") === null) return false;
   if (parseField(supplyTokens * price, "usd") === null || parseField(borrowTokens * price, "usd", { allowZero: true }) === null) return false;
   return true;
@@ -406,8 +426,12 @@ function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: Sou
       (row) => String(parseField((row as { tvl?: unknown }).tvl, "usd")),
     );
     if (!deduped.ok) return true;
+    if (deduped.rows.some((row) => {
+      const tvl = (row as { tvl?: unknown }).tvl;
+      return parseField(tvl, "usd", { allowZero: true }) === null;
+    })) return true;
     const sui = deduped.rows.find((row) => row && typeof row === "object" && (row as { name?: unknown }).name === "Sui") as { tvl?: unknown } | undefined;
-    return !sui || parseField(sui.tvl, "usd") === null || parseField(sui.tvl, "usd") === 0;
+    return !sui || parseField(sui.tvl, "usd") === null;
   }
   if (key === "historicalChainTvl") {
     return !historyCovers(data, HISTORICAL_CHAIN_TVL_30D_MIN_COVERAGE_DAYS) || !historyCovers(data, HISTORICAL_CHAIN_TVL_7D_MIN_COVERAGE_DAYS);
@@ -424,6 +448,11 @@ function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: Sou
   if (key === "yields") {
     const rows = data && typeof data === "object" ? (data as { data?: unknown }).data : null;
     if (!Array.isArray(rows) || rows.length === 0) return true;
+    if (rows.some((row) => {
+      if (!row || typeof row !== "object") return true;
+      const tvl = (row as { tvlUsd?: unknown }).tvlUsd;
+      return tvl !== undefined && tvl !== null && parseField(tvl, "usd", { allowZero: true }) === null;
+    })) return true;
     const suiRows = rows.filter((row) => row && typeof row === "object" && (row as { chain?: unknown }).chain === "Sui");
     const deduped = dedupeKeyed(
       suiRows,
@@ -438,14 +467,12 @@ function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: Sou
     const seen = new Set<string>();
     for (const row of deduped.rows) {
       const item = row as { project?: unknown; tvlUsd?: unknown };
+      if (item.tvlUsd !== undefined && item.tvlUsd !== null && parseField(item.tvlUsd, "usd", { allowZero: true }) === null) return true;
       if (!(REQUIRED_YIELD_PROJECTS as readonly string[]).includes(String(item.project))) continue;
       if (parseField(item.tvlUsd, "usd") === null) return true;
       seen.add(String(item.project));
     }
-    if (REQUIRED_YIELD_PROJECTS.some((project) => !seen.has(project))) return true;
-    const pools = new Set(deduped.rows.map((row) => String((row as { pool?: unknown }).pool ?? "")));
-    if (REQUIRED_YIELD_POOL_IDS.some((pool) => pools.has(pool)) && REQUIRED_YIELD_POOL_IDS.some((pool) => !pools.has(pool))) return true;
-    return false;
+    return REQUIRED_YIELD_PROJECTS.some((project) => !seen.has(project));
   }
   if (key === "naviPools") {
     const rows = data && typeof data === "object" ? (data as { data?: unknown }).data : null;
@@ -553,8 +580,6 @@ function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: Sou
       (node) => stableFingerprint((node as { value?: { json?: unknown } }).value?.json ?? null),
     );
     if (!deduped.ok) return true;
-    const ids = new Set(deduped.rows.map((node) => String((node as { value?: { json?: { id?: unknown } } }).value?.json?.id ?? "")));
-    if (REQUIRED_GRAPHQL_POOL_IDS.some((id) => ids.has(id)) && REQUIRED_GRAPHQL_POOL_IDS.some((id) => !ids.has(id))) return true;
     return deduped.rows.some((node) => {
       const json = (node as { value?: { json?: { id?: unknown; supply_balance?: { user_state?: { size?: unknown } }; borrow_balance?: { user_state?: { size?: unknown } } } } }).value?.json;
       if (!json || json.id === undefined) return true;
@@ -571,8 +596,6 @@ function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: Sou
       (row) => String(parseField((row as { totalStakedUsd?: unknown }).totalStakedUsd, "usd")),
     );
     if (!deduped.ok) return true;
-    const ids = new Set(deduped.rows.map((row) => String((row as { id?: unknown }).id ?? "")));
-    if (REQUIRED_VOLO_VAULT_IDS.some((id) => ids.has(id)) && REQUIRED_VOLO_VAULT_IDS.some((id) => !ids.has(id))) return true;
     return deduped.rows.some((row) => parseField((row as { totalStakedUsd?: unknown }).totalStakedUsd, "usd") === null);
   }
   if (key === "dexs") {
@@ -673,7 +696,6 @@ export function canonicalizePriceMap(data: unknown): Record<string, number> {
     const canonical = normalizeCoinType(key);
     if (price === null || !canonical) continue;
     out[canonical] = price;
-    out[key] = price;
   }
   return out;
 }

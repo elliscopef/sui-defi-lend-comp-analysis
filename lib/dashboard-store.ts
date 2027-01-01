@@ -580,8 +580,10 @@ function missingRequiredNow(bundle: FetchBundle): string[] {
 }
 
 async function trackRequiredAbsence(bundle: FetchBundle, state: RequiredAbsenceState): Promise<RequiredAbsenceState> {
-  const missing = missingRequiredNow(bundle).filter((member) => member.startsWith("naviPools:"));
   const now = new Date().toISOString();
+  // A full NAVI outage cannot prove the core pool returned, so keep the absence record and its timestamp.
+  if (!bundle.naviPools.ok) return state;
+  const missing = missingRequiredNow(bundle).filter((member) => member.startsWith("naviPools:"));
   const next: RequiredAbsenceState = { schema: 2, missingSince: {} };
   for (const member of missing) next.missingSince[member] = state.missingSince[member] ?? now;
   try {

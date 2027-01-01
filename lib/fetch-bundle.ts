@@ -12,6 +12,7 @@ import {
 } from "./adapters/onchain-pools";
 import { beginRefreshProgress, finishRefreshProgress, tickRefreshProgress } from "./refresh-progress";
 import { priceForCoin } from "./user-index/symbols";
+import { parseWormholeDecimal } from "./finite";
 import {
   bridgeAggregatorsSchema,
   dexsSchema,
@@ -266,6 +267,27 @@ export function validateYieldRows(
   return { ok: true, data: { data: kept }, latencyMs: result.latencyMs, status: result.status };
 }
 
+export function coerceWormholeVolumes<T>(result: FetchResult<T>, label: string): FetchResult<T> {
+  if (!result.ok) return result;
+  const data = result.data as { txs?: Array<{ volume?: unknown; destinations?: Array<{ volume?: unknown }> }> };
+  if (!Array.isArray(data?.txs)) return result;
+  for (const tx of data.txs) {
+    const volume = parseWormholeDecimal(tx.volume);
+    if (volume === null) {
+      return { ok: false, error: `${label} volume is not a documented decimal`, latencyMs: result.latencyMs, status: result.status };
+    }
+    tx.volume = volume;
+    for (const dest of tx.destinations ?? []) {
+      const destVolume = parseWormholeDecimal(dest.volume);
+      if (destVolume === null) {
+        return { ok: false, error: `${label} destination volume is not a documented decimal`, latencyMs: result.latencyMs, status: result.status };
+      }
+      dest.volume = destVolume;
+    }
+  }
+  return result;
+}
+
 export function validateResult<T>(
   result: FetchResult<T>,
   schema: Parameters<typeof validateOrFail>[0],
@@ -427,8 +449,8 @@ export async function fetchAllSources(): Promise<FetchBundle> {
     suiPrice: validateResult(suiPrice, suiPriceSchema, "sui price"),
     suiPct1d: validateResult(suiPct1d, suiPctSchema, "sui 24h change"),
     suiPct7d: validateResult(suiPct7d, suiPctSchema, "sui 7d change"),
-    wormhole7d: validateResult(wormhole7d, wormholeSchema, "wormhole 7d"),
-    wormhole30d: validateResult(wormhole30d, wormholeSchema, "wormhole 30d"),
+    wormhole7d: coerceWormholeVolumes(validateResult(wormhole7d, wormholeSchema, "wormhole 7d"), "wormhole 7d"),
+    wormhole30d: coerceWormholeVolumes(validateResult(wormhole30d, wormholeSchema, "wormhole 30d"), "wormhole 30d"),
     bridgeAggregators: validateResult(bridgeAggregators, bridgeAggregatorsSchema, "bridge aggregators"),
     protocols,
     fees: validateResult(fees, feesSchema, "fees"),

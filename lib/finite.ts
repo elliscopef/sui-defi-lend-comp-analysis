@@ -4,14 +4,24 @@ export function parseFiniteNumber(value: unknown): number | null {
   return null;
 }
 
+const DECIMAL_STRING = /^-?\d+(\.\d+)?$/;
+
 /** Upstream APIs that publish integer or decimal strings. Decision validation still rejects strings. */
 export function parseApiNumber(value: unknown): number | null {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  if (typeof value === "string" && value.trim() !== "") {
+  if (typeof value === "string" && DECIMAL_STRING.test(value)) {
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : null;
   }
   return null;
+}
+
+/** Wormhole publishes volumes as decimal strings. Malformed strings stay rejected. */
+export function parseWormholeDecimal(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string" || !DECIMAL_STRING.test(value)) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 export function parseNonNegativeNumber(value: unknown): number | null {
