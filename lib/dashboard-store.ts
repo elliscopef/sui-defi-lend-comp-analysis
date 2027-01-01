@@ -4,6 +4,7 @@ import {
   buildDashboardPayload,
   markStale,
   refreshPoolDerivedMetrics,
+  rescoreDecisionFromPayload,
 } from "./build-payload";
 import { fetchAllSources, type FetchBundle } from "./fetch-bundle";
 import type { FetchResult } from "./http";
@@ -217,7 +218,7 @@ async function reconcilePrices(
   const savedPrices = (saved?.data ?? null) as Record<string, number> | null;
   const freshPrices = bundle.coinPrices.ok ? bundle.coinPrices.data : null;
   const merged = mergeCoinPrices(freshPrices, savedPrices);
-  if (isPersistablePriceMap(merged.prices)) {
+  if (merged.freshCoins.length > 0 && isPersistablePriceMap(merged.prices)) {
     await saveSourceLastGood("coinPrices", merged.prices, new Date().toISOString());
   }
   return {
@@ -287,7 +288,7 @@ async function pull(trigger: "manual" | "auto" | "initial"): Promise<DashboardPa
     return await buildFreshPayload(trigger);
   } catch (err) {
     if (cache?.payload) {
-      return applyUserIndex({
+      const stale = applyUserIndex({
         ...markStale(cache.payload),
         overallStatus: "partial",
         meta: {
@@ -297,9 +298,36 @@ async function pull(trigger: "manual" | "auto" | "initial"): Promise<DashboardPa
           refresh: { ...cache.payload.meta.refresh, status: "partial_failure", trigger },
         },
       });
+      cache = { payload: stale, storedAt: Date.now() };
+      return stale;
     }
     throw err;
   }
+}
+
+const POOL_ABSENCE_RUNS = 3;
+
+async function dropAbsentPools(
+  merged: DashboardPayload,
+  fresh: DashboardPayload,
+  fetched: FetchBundle,
+): Promise<DashboardPayload> {
+  const healthy = fetched.yields.ok && fetched.naviPools.ok && fetched.onchainPools.ok;
+  if (!healthy || !merged.sections.pools.data || !fresh.sections.pools.data) return merged;
+  const freshIds = new Set(fresh.sections.pools.data.map((row) => row.pool_id));
+  const saved = await loadSourceLastGood("poolAbsence");
+  const counts = (saved?.data && typeof saved.data === "object" ? saved.data : {}) as Record<string, number>;
+  const next: Record<string, number> = {};
+  const kept = merged.sections.pools.data.filter((row) => {
+    if (freshIds.has(row.pool_id)) return true;
+    const count = (counts[row.pool_id] ?? 0) + 1;
+    if (count >= POOL_ABSENCE_RUNS) return false;
+    next[row.pool_id] = count;
+    return true;
+  });
+  await saveSourceLastGood("poolAbsence", next, new Date().toISOString());
+  merged.sections.pools.data = kept;
+  return merged;
 }
 
 async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promise<DashboardPayload> {
@@ -334,7 +362,7 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
   const fresh = markRestoredStale(built, staleKeys);
   if (staleCoins.length && fresh.sections.pools.data) {
     fresh.sections.pools.data = fresh.sections.pools.data.map((row) =>
-      coinMatches(row.coin_type, staleCoins) ? markStale(row) : row,
+      row.protocol_id !== "navi" && coinMatches(row.coin_type, staleCoins) ? markStale(row) : row,
     );
     fresh.sections.pools.status = "degraded";
     fresh.sections.pools.warnings = [
@@ -372,6 +400,7 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
     }
   }
   let merged = finalizeStatus(applyUserIndex(applyLastGood(fresh, previous)), previous);
+  merged = await dropAbsentPools(merged, fresh, fetched);
   try {
     merged = await restorePoolUsdFromStore(merged);
     const competitorUsdReady = (merged.sections.pools.data ?? [])
@@ -384,6 +413,9 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
     storeStatus = "degraded";
   }
   merged = refreshPoolDerivedMetrics(merged);
+  if (merged.meta.served_from_last_good || Object.values(merged.sections).some((section) => section.status === "degraded")) {
+    merged = rescoreDecisionFromPayload(merged);
+  }
   merged = attachStoreHealth(merged, storeStatus, fetchedAt);
   cache = { payload: merged, storedAt: Date.now() };
   return merged;

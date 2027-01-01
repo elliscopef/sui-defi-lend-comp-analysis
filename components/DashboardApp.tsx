@@ -365,7 +365,9 @@ function SourceHealth({ payload }: { payload: DashboardPayload }) {
                 <td>
                   <ProvenancePill provenance={s.status} />
                 </td>
-                <td className="num">{formatEt(s.last_success_utc)}</td>
+                <td className="num">
+                  {payload.meta.last_good_store?.status === "degraded" ? "—" : formatEt(s.last_success_utc)}
+                </td>
                 <td className="num">{s.cache_age_s}s</td>
                 <td className="num">{s.latency_ms} ms</td>
                 <td className="text-[12px] text-[var(--ink-muted)]">
@@ -946,7 +948,6 @@ function SubsidyView({
   privacy: boolean;
   now: number;
 }) {
-  const subsidiesLoaded = payload.sections.subsidies.data !== null;
   const campaigns = payload.sections.subsidies.data ?? [];
   const protocols = payload.sections.protocols.data ?? [];
   const pools = payload.sections.pools.data ?? [];
@@ -1418,7 +1419,10 @@ function PoolTableRow({ row, privacy }: { row: PoolRow; privacy: boolean }) {
       <td>
         <span className="mr-2 inline-block h-2 w-2 rounded-full" style={{ background: PROTOCOL_COLOR[row.protocol_id] }} />
         {row.asset_symbol}
-        <div className="text-[11px] text-[var(--ink-muted)]">{row.pool_label}</div>
+        <div className="text-[11px] text-[var(--ink-muted)]">
+          {row.pool_label}
+          {row.protocol_id === "fluid" ? " · single-vault sample" : ""}
+        </div>
       </td>
       <td className="num">
         <MetricValue metric={row.supplied_usd} privacy={privacy} showPill={false} />

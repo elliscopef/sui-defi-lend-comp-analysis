@@ -1531,7 +1531,7 @@ export function buildDashboardPayload(
         ? "partial"
         : "ok";
 
-  return applyUserIndex({
+  const payload = applyUserIndex({
     valuationTimestampUtc: nowIso,
     totalRefreshMs: Date.now() - bundle.startedAt,
     overallStatus,
@@ -1603,6 +1603,16 @@ export function buildDashboardPayload(
       navi_core_utilization_pct: decisionInputs.naviCoreUtilizationPct.value,
     },
   });
+  if (!bundle.graphqlUsers.ok || !bundle.graphqlPools.ok) {
+    for (const row of payload.sections.protocols.data ?? []) {
+      if (row.id === "navi") continue;
+      if (row.users.provenance === "live" || row.users.provenance === "estimated") {
+        row.users = { ...row.users, provenance: "unavailable", badge: "Unavailable", value: null };
+      }
+    }
+    payload.sections.users.status = "degraded";
+  }
+  return payload;
 }
 
 /**
@@ -1639,6 +1649,77 @@ export function computeNaviNativeDailyIncentive(pools: PoolRow[] | null | undefi
 }
 
 /** Recompute pool-derived War Room metrics after last-good restores change pool provenance. */
+export function rescoreDecisionFromPayload(payload: DashboardPayload): DashboardPayload {
+  const macro = payload.sections.macro.data;
+  const protocols = payload.sections.protocols.data ?? [];
+  const navi = protocols.find((row) => row.id === "navi");
+  const campaigns = payload.sections.subsidies.data ?? [];
+  const competitor = campaigns
+    .filter((c) => c.protocol_id !== "navi" && c.protocol_id !== "unknown" && c.status === "active")
+    .sort((a, b) => (a.days_remaining.value ?? 999) - (b.days_remaining.value ?? 999))[0];
+  const pools = payload.sections.pools.data ?? [];
+  const naviPools = pools.filter((p) => p.protocol_id === "navi");
+  const utilPools = naviPools.filter((p) => ["USDC", "USDSUI", "SUI"].includes(p.asset_symbol.toUpperCase()) || p.asset_class === "btc");
+  let utilS = 0;
+  let utilW = 0;
+  for (const pool of utilPools) {
+    if (pool.utilization_pct.value === null || pool.supplied_usd.value === null) continue;
+    utilS += pool.utilization_pct.value * pool.supplied_usd.value;
+    utilW += pool.supplied_usd.value;
+  }
+  const ratios = protocols
+    .filter((row) => row.id !== "navi")
+    .map((row) => row.subsidy_to_revenue_ratio)
+    .filter((metricValue) => metricValue.value !== null);
+  const maxRatio = ratios.length ? Math.max(...ratios.map((item) => item.value ?? 0)) : null;
+  const spread =
+    navi?.revenue_share_pct.value !== null &&
+    navi?.revenue_share_pct.value !== undefined &&
+    navi?.tvl_share_pct.value !== null &&
+    navi?.tvl_share_pct.value !== undefined
+      ? navi.revenue_share_pct.value - navi.tvl_share_pct.value
+      : null;
+  payload.decision_engine = scoreDecisionEngine({
+    stablecoin30dPct: macro?.stablecoin_30d_pct ?? unavailable("pct", "defillama", "Stablecoin trend unavailable"),
+    bridgeFlow7dUsd: macro?.net_bridge_flow_7d_usd ?? unavailable("usd", "wormhole", "Bridge flow unavailable"),
+    bridgeFlow30dUsd: macro?.net_bridge_flow_30d_usd ?? unavailable("usd", "wormhole", "Bridge flow unavailable"),
+    stablecoinSupplyUsd: macro?.stablecoin_supply_usd ?? unavailable("usd", "defillama", "Stablecoin supply unavailable"),
+    chainTvl30dPct: macro?.chain_tvl_30d_pct ?? unavailable("pct", "defillama", "Chain TVL trend unavailable"),
+    nearestCompetitorCliffDays: competitor?.days_remaining ?? unavailable("days", "merkl", "No live competitor cliff"),
+    competitorCampaignsConfirmedNone: payload.sections.subsidies.status === "ok" && !competitor,
+    competitorIncentiveSharePct: unavailable("pct", "derived", "Competitor incentive share recomputed from restored pools"),
+    competitorSubsidyToRevenueMax: metric(
+      maxRatio,
+      "ratio",
+      ratios.some((item) => item.provenance === "stale") ? "stale" : maxRatio === null ? "unavailable" : "estimated",
+      "derived",
+      payload.valuationTimestampUtc,
+    ),
+    naviCoreUtilizationPct: metric(
+      utilW > 0 ? utilS / utilW : null,
+      "pct",
+      pools.some((p) => p.provenance === "stale") ? "stale" : "estimated",
+      "derived",
+      payload.valuationTimestampUtc,
+    ),
+    naviCoreBottleneckPools: [],
+    naviBorrows7dPct: navi?.borrows_7d_pct ?? unavailable("pct", "defillama", "NAVI borrow trend unavailable"),
+    voloCuratorTvl7dPct: unavailable("pct", "derived", "Volo/Curator flow unavailable"),
+    naviRevenueMinusTvlSharePp: metric(
+      spread,
+      "pp",
+      navi?.tvl_share_pct.provenance === "stale" || navi?.revenue_share_pct.provenance === "stale" ? "stale" : "estimated",
+      "derived",
+      payload.valuationTimestampUtc,
+    ),
+    naviSubsidyToRevenue: navi?.subsidy_to_revenue_ratio ?? unavailable("ratio", "derived", "NAVI subsidy ratio unavailable"),
+    peerMedianSubsidyToRevenue: unavailable("ratio", "derived", "Peer median unavailable"),
+    naviOrganicBaseSharePct: unavailable("pct", "derived", "Organic share unavailable"),
+    asOf: payload.valuationTimestampUtc,
+  });
+  return payload;
+}
+
 export function refreshPoolDerivedMetrics(payload: DashboardPayload): DashboardPayload {
   if (payload.war_room) {
     payload.war_room.navi_native_daily_incentive_usd = computeNaviNativeDailyIncentive(
@@ -1697,17 +1778,6 @@ function coverageProvenance(coverage: ScanCoverage, fetchedAt: string | null): P
   }
   if (coverage === "partial") return "estimated";
   return "unavailable";
-}
-
-function retainStaleProvenance<T extends { provenance: Provenance }>(
-  previous: T | undefined,
-  next: T,
-  freezeStale = false,
-): T {
-  if ((freezeStale || previous?.provenance === "stale") && next.provenance !== "unavailable") {
-    return { ...next, provenance: "stale" };
-  }
-  return next;
 }
 
 function coverageBadge(coverage: ScanCoverage): string {
@@ -1985,13 +2055,28 @@ export function applyLastGood(
             `Stale: restored pool USD from last-known-good from ${prev.fetchedAt}`,
           ],
         };
-        continue;
       }
+    }
+    if (key === "pools" && Array.isArray(cur.data) && Array.isArray(prev.data)) {
+      const freshIds = new Set((cur.data as PoolRow[]).map((row) => row.pool_id));
+      const missing = (prev.data as PoolRow[]).filter((row) => !freshIds.has(row.pool_id)).map((row) => markStale(row));
+      if (missing.length) {
+        fresh.sections.pools = {
+          ...cur,
+          data: [...(cur.data as PoolRow[]), ...missing],
+          status: "degraded",
+          warnings: [
+            ...(cur.warnings ?? []),
+            `Stale: restored ${missing.length} missing pool row(s) by pool_id from ${prev.fetchedAt}`,
+          ],
+        };
+      }
+      continue;
     }
     const poolGap =
       key === "pools" &&
       Array.isArray(prev.data) &&
-      (!Array.isArray(cur.data) || (cur.data as PoolRow[]).length < (prev.data as PoolRow[]).length);
+      !Array.isArray(cur.data);
     if ((freshMissing || poolGap) && prev.data !== null) {
       fresh.sections[key] = {
         ...prev,

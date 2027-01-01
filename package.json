@@ -9,6 +9,7 @@
     "build": "node scripts/write-build-info.mjs && next build --turbopack && node scripts/migrate.mjs",
     "start": "next start",
     "lint": "eslint",
+    "pretypecheck": "node scripts/write-build-info.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

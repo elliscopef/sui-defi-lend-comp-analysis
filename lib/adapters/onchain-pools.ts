@@ -223,7 +223,7 @@ async function fetchFluidPools(): Promise<OnchainPoolLiquidity[]> {
         supplied !== null && borrowed !== null ? Math.max(supplied - borrowed, 0) : null,
       decimals: 6,
       method:
-        "Fluid USDC: supplied = LendingState.supply × token_exchange_price / 1e12; borrowed = VaultMarket.total_borrow / 1e9",
+        "Fluid USDC single-vault sample: supplied = LendingState.supply × token_exchange_price / 1e12; borrowed = one VaultMarket.total_borrow / 1e9",
     },
   ];
 }

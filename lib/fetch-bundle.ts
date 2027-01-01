@@ -13,13 +13,11 @@ import {
 import { beginRefreshProgress, finishRefreshProgress, tickRefreshProgress } from "./refresh-progress";
 import {
   bridgeAggregatorsSchema,
-  chainsSchema,
   dexsSchema,
   feesSchema,
   graphqlResponseSchema,
   coinPricesSchema,
   historicalChainTvlSchema,
-  llamaOverviewSchema,
   llamaProtocolSchema,
   merklCampaignsSchema,
   merklOpportunitiesSchema,
@@ -32,7 +30,6 @@ import {
   validateOrFail,
   voloVaultsSchema,
   wormholeSchema,
-  yieldsSchema,
 } from "./schema";
 
 export interface LlamaProtocol {
@@ -218,6 +215,56 @@ export interface FetchBundle {
   voloVaults: FetchResult<{ data: Array<{ totalStakedUsd?: number | null }> }>;
 }
 
+export function validateSuiRows<T extends { name?: string; tvl?: number }>(
+  result: FetchResult<T[]>,
+  label: string,
+  isSui: (row: T) => boolean,
+  valid: (row: T) => boolean,
+): FetchResult<T[]> {
+  if (!result.ok) return result;
+  if (!Array.isArray(result.data)) {
+    return { ok: false, error: `${label} malformed: expected an array`, latencyMs: result.latencyMs, status: result.status };
+  }
+  const kept: T[] = [];
+  for (const row of result.data) {
+    if (!row || typeof row !== "object" || !valid(row)) {
+      if (row && typeof row === "object" && isSui(row)) {
+        return { ok: false, error: `${label} malformed: invalid Sui row`, latencyMs: result.latencyMs, status: result.status };
+      }
+      continue;
+    }
+    kept.push(row);
+  }
+  return { ok: true, data: kept, latencyMs: result.latencyMs, status: result.status };
+}
+
+function validateYieldRows(
+  result: FetchResult<{ data: YieldPool[] }>,
+): FetchResult<{ data: YieldPool[] }> {
+  if (!result.ok) return result;
+  const rows = result.data?.data;
+  if (!Array.isArray(rows)) {
+    return { ok: false, error: "yields malformed: expected data array", latencyMs: result.latencyMs, status: result.status };
+  }
+  const kept: YieldPool[] = [];
+  for (const row of rows) {
+    const valid =
+      row &&
+      typeof row.pool === "string" &&
+      typeof row.project === "string" &&
+      typeof row.symbol === "string" &&
+      typeof row.chain === "string";
+    if (!valid) {
+      if (row?.chain === "Sui") {
+        return { ok: false, error: "yields malformed: invalid Sui row", latencyMs: result.latencyMs, status: result.status };
+      }
+      continue;
+    }
+    kept.push(row);
+  }
+  return { ok: true, data: { data: kept }, latencyMs: result.latencyMs, status: result.status };
+}
+
 export function validateResult<T>(
   result: FetchResult<T>,
   schema: Parameters<typeof validateOrFail>[0],
@@ -369,7 +416,7 @@ export async function fetchAllSources(): Promise<FetchBundle> {
 
   const bundle: FetchBundle = {
     startedAt,
-    chains: validateResult(chains, chainsSchema, "chains"),
+    chains: validateSuiRows(chains, "chains", (row) => row.name === "Sui", (row) => typeof row.name === "string" && typeof row.tvl === "number"),
     historicalChainTvl: validateResult(historicalChainTvl, historicalChainTvlSchema, "historicalChainTvl"),
     stablecoins: validateResult(stablecoins, stablecoinsSchema, "stablecoins"),
     dexs: validateResult(dexs, dexsSchema, "dexs"),
@@ -382,7 +429,7 @@ export async function fetchAllSources(): Promise<FetchBundle> {
     protocols,
     fees: validateResult(fees, feesSchema, "fees"),
     revenue: validateResult(revenue, revenueSchema, "revenue"),
-    yields: validateResult(yields, yieldsSchema, "yields"),
+    yields: validateYieldRows(yields),
     merklOpportunities: validateResult(merklOpportunities, merklOpportunitiesSchema, "merkl opportunities"),
     merklCampaigns: validateResult(merklCampaigns, merklCampaignsSchema, "merkl campaigns"),
     naviPools: validateResult(naviPools, naviPoolsSchema, "navi pools"),

@@ -2,6 +2,7 @@ import { ENDPOINTS } from "../endpoints";
 
 const PAGE_SIZE = 50;
 const REQUEST_TIMEOUT_MS = 25_000;
+const OVERALL_DEADLINE_MS = 45_000;
 const MAX_RETRIES = 5;
 
 export interface GraphqlOwner {
@@ -45,7 +46,13 @@ export async function graphqlQuery<T>(
   variables?: Record<string, unknown>,
 ): Promise<T> {
   let lastError = "GraphQL request failed";
+  const deadline = Date.now() + OVERALL_DEADLINE_MS;
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      lastError = "GraphQL overall deadline exceeded";
+      break;
+    }
     try {
       const res = await fetch(ENDPOINTS.suiGraphql, {
         method: "POST",
@@ -56,7 +63,7 @@ export async function graphqlQuery<T>(
         },
         body: JSON.stringify({ query, variables }),
         cache: "no-store",
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, remaining)),
       });
       if (res.status === 429 || res.status >= 500) {
         lastError = `HTTP ${res.status}`;
@@ -66,7 +73,12 @@ export async function graphqlQuery<T>(
       if (!res.ok) {
         throw new Error(`HTTP ${res.status} ${res.statusText}`.trim());
       }
-      const json = (await res.json()) as T & { errors?: Array<{ message?: string }> };
+      const json = (await res.json()) as T & { errors?: Array<{ message?: string }>; data?: unknown };
+      if (!json || typeof json !== "object" || json.data === null || typeof json.data !== "object") {
+        lastError = "GraphQL response malformed";
+        await sleep(300 * 2 ** attempt);
+        continue;
+      }
       if (json.errors?.length) {
         lastError = json.errors.map((e) => e.message ?? "GraphQL error").join("; ");
         await sleep(300 * 2 ** attempt);

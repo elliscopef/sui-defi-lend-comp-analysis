@@ -24,9 +24,9 @@ export async function POST(request: Request) {
         headers: PRIVATE_HEADERS,
       },
     );
-  } catch (err) {
+  } catch {
     return Response.json(
-      { error: err instanceof Error ? err.message : "Dashboard unavailable" },
+      { error: "Dashboard unavailable" },
       { status: 503, headers: PRIVATE_HEADERS },
     );
   }

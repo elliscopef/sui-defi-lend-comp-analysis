@@ -36,7 +36,7 @@ describe("on-chain pool scaling", () => {
 });
 
 describe("War Room Merkl confirmation and cliff estimate", () => {
-  it("confirms the live 1.8M SUI Fluid campaign ending 2027-01-18", () => {
+  it("reports the live Fluid campaign budget and end date from Merkl", () => {
     const result = confirmFluidMerklCampaign({
       amount: "1800000000000000",
       decimals: 9,
@@ -45,17 +45,19 @@ describe("War Room Merkl confirmation and cliff estimate", () => {
     expect(result.budget_sui).toBe(1_800_000);
     expect(result.end_date_utc).toBe("2027-01-18");
     expect(result.mismatch).toBe(false);
+    expect(result.note).toMatch(/Live Merkl API reports/);
   });
 
-  it("flags a Merkl mismatch instead of rewriting the API value", () => {
+  it("does not compare the live campaign against a hard-coded watchlist", () => {
     const result = confirmFluidMerklCampaign({
       amount: "1000000000000000",
       decimals: 9,
       endTimestamp: 1800298800,
     });
     expect(result.budget_sui).toBe(1_000_000);
-    expect(result.mismatch).toBe(true);
+    expect(result.mismatch).toBe(false);
     expect(result.note).toMatch(/Live Merkl API reports/);
+    expect(result.note).not.toMatch(/Watchlist/);
   });
 
   it("estimates post-cliff APY as base APY only", () => {
