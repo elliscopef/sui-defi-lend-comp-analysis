@@ -135,12 +135,37 @@ function markRestoredStale(payload: DashboardPayload, staleKeys: string[]): Dash
       ];
     }
   }
-  if (
-    payload.sections.macro.data &&
-    ["chains", "historicalChainTvl", "stablecoins", "suiPrice", "dexs"].some((k) => stale.has(k))
-  ) {
-    payload.sections.macro.data = markStale(payload.sections.macro.data);
-    payload.sections.macro.status = "degraded";
+  if (payload.sections.macro.data) {
+    const macro = payload.sections.macro.data;
+    const next = { ...macro };
+    let macroChanged = false;
+    const staleField = <K extends keyof typeof next>(key: K) => {
+      next[key] = markStale(next[key]);
+      macroChanged = true;
+    };
+    if (stale.has("chains")) staleField("chain_tvl_usd");
+    if (stale.has("historicalChainTvl")) {
+      staleField("chain_tvl_7d_pct");
+      staleField("chain_tvl_30d_pct");
+    }
+    if (stale.has("stablecoins")) {
+      staleField("stablecoin_supply_usd");
+      staleField("stablecoin_30d_pct");
+      staleField("stablecoin_30d_usd_delta");
+      staleField("bridged_stablecoin_usd");
+      staleField("bridged_stablecoin_30d_pct");
+    }
+    if (stale.has("suiPrice")) staleField("sui_price_usd");
+    if (stale.has("suiPct1d")) staleField("sui_price_24h_pct");
+    if (stale.has("suiPct7d")) staleField("sui_price_7d_pct");
+    if (stale.has("dexs")) {
+      staleField("dex_volume_24h_usd");
+      staleField("dex_volume_7d_pct");
+    }
+    if (macroChanged) {
+      payload.sections.macro.data = next;
+      payload.sections.macro.status = "degraded";
+    }
   }
   if (payload.sections.macro.data && (stale.has("wormhole7d") || stale.has("wormhole30d"))) {
     const macro = payload.sections.macro.data;
@@ -386,9 +411,13 @@ function decisionInputsComplete(payload: DashboardPayload): boolean {
     }),
   );
   const feesFresh = (payload.sections.protocols.data ?? []).every(
-    (row) => row.fees_30d_usd.provenance !== "stale" && row.revenue_30d_usd.provenance !== "stale",
+    (row) =>
+      row.fees_30d_usd.value !== null &&
+      row.fees_30d_usd.provenance !== "stale" &&
+      row.revenue_30d_usd.provenance !== "stale",
   );
-  return inputsComplete && feesFresh;
+  const chainTvlLive = payload.sections.macro.data?.chain_tvl_usd.value !== null;
+  return inputsComplete && feesFresh && Boolean(chainTvlLive);
 }
 
 function liveMacroClearsG1(payload: DashboardPayload): boolean {
@@ -563,6 +592,39 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
   if (await saveDecisionMemory(merged, safety)) storeStatus = "degraded";
   if ((merged.sections.protocols.data ?? []).some((row) => row.fees_30d_usd.provenance === "stale")) {
     merged.decision_engine = { ...merged.decision_engine, confidence: "degraded" };
+  }
+  if (!fetched.naviStats.ok || !fetched.voloVaults.ok) {
+    merged.decision_engine = { ...merged.decision_engine, confidence: "degraded" };
+  }
+  if ((!fetched.voloVaults.ok || !fetched.fees.ok || !fetched.chains.ok) && safety.healthyScore === null) {
+    // These sources can fail while the scored inputs still look complete.
+    // Do not let that run become the healthy baseline.
+    decisionMemory = { ...decisionMemory, healthyScore: null, healthyPosture: null };
+    try {
+      await saveSourceLastGood("decisionSafety", decisionMemory, new Date().toISOString());
+    } catch {
+      storeStatus = "degraded";
+    }
+  }
+  if (safety.healthyScore === null) {
+    const blocked = merged.decision_engine.pillars.some((pillar) =>
+      pillar.sub_metrics.some((item) => {
+        if (item.id === "p4b") return false;
+        const provenance = item.input_value.provenance;
+        return item.input_value.value === null || provenance === "unavailable" || provenance === "stale";
+      }),
+    ) || merged.meta.served_from_last_good;
+    if (blocked) {
+      const score = merged.decision_engine.score;
+      merged.decision_engine = {
+        ...merged.decision_engine,
+        score: score !== null && score > 54.9 ? 54.9 : score,
+        posture:
+          merged.decision_engine.posture === "aggressive" || merged.decision_engine.posture === "selective_offense"
+            ? "balanced"
+            : merged.decision_engine.posture,
+      };
+    }
   }
   if (
     (merged.sections.macro.data === null ||

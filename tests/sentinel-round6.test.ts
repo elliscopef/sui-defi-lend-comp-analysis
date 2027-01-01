@@ -257,7 +257,16 @@ describe("B1 unavailable store serves fresh data", () => {
           resolve(true);
           return;
         }
-        const timer = setTimeout(() => resolve(child.exitCode !== null || child.killed), 5_000);
+        const timer = setTimeout(() => {
+          if (child.pid) {
+            try {
+              process.kill(-child.pid, "SIGKILL");
+            } catch {
+              child.kill("SIGKILL");
+            }
+          }
+          resolve(false);
+        }, 5_000);
         child.once("exit", () => {
           clearTimeout(timer);
           resolve(true);

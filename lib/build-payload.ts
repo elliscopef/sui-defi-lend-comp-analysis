@@ -1747,10 +1747,9 @@ export function rescoreDecisionFromPayload(
   const organic = poolsStale
     ? asStale(priorOrganic ?? unavailable("pct", "derived", "Organic share stale"), "Organic share stale")
     : liveMetric(priorOrganic, unavailable("pct", "derived", "Organic share unavailable"));
-  const macroStale = payload.sections.macro.status === "degraded";
   const staleMacro = (input: Metric | undefined, unit: Metric["unit"], source: Metric["source"], reason: string): Metric => {
     const current = input ?? unavailable(unit, source, reason);
-    return macroStale || current.provenance === "stale" ? asStale(current, reason) : current;
+    return current.provenance === "stale" ? asStale(current, reason) : current;
   };
 
   const scored = scoreDecisionEngine({
