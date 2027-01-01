@@ -354,11 +354,25 @@ export function validateResult<T>(
   label: string,
 ): FetchResult<T> {
   if (!result.ok) return result;
-  const checked = validateOrFail(schema, result.data, label);
-  if (!checked.ok) {
-    return { ok: false, error: checked.error, latencyMs: result.latencyMs, status: result.status };
+  try {
+    const checked = validateOrFail(schema, result.data, label);
+    if (!checked.ok) {
+      return { ok: false, error: checked.error, latencyMs: result.latencyMs, status: result.status };
+    }
+    return result;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: `${label} parse threw: ${message}`, latencyMs: result.latencyMs, status: result.status };
   }
-  return result;
+}
+
+function guardParse<T>(label: string, result: FetchResult<T>, parse: (value: FetchResult<T>) => FetchResult<T>): FetchResult<T> {
+  try {
+    return parse(result);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: `${label} parse threw: ${message}`, latencyMs: result.ok ? result.latencyMs : result.latencyMs, status: result.status };
+  }
 }
 
 async function wrap<T>(p: Promise<FetchResult<T>>): Promise<FetchResult<T>> {
@@ -502,20 +516,20 @@ export async function fetchAllSources(): Promise<FetchBundle> {
 
   const bundle: FetchBundle = {
     startedAt,
-    chains: validateSuiRows(chains, "chains", (row) => row.name === "Sui", (row) => typeof row.name === "string" && typeof row.tvl === "number"),
+    chains: guardParse("chains", chains, (value) => validateSuiRows(value, "chains", (row) => row.name === "Sui", (row) => typeof row.name === "string" && typeof row.tvl === "number")),
     historicalChainTvl: validateResult(historicalChainTvl, historicalChainTvlSchema, "historicalChainTvl"),
     stablecoins: validateResult(stablecoins, stablecoinsSchema, "stablecoins"),
     dexs: validateResult(dexs, dexsSchema, "dexs"),
     suiPrice: validateResult(suiPrice, suiPriceSchema, "sui price"),
     suiPct1d: validateResult(suiPct1d, suiPctSchema, "sui 24h change"),
     suiPct7d: validateResult(suiPct7d, suiPctSchema, "sui 7d change"),
-    wormhole7d: coerceWormholeVolumes(validateResult(wormhole7d, wormholeSchema, "wormhole 7d"), "wormhole 7d"),
-    wormhole30d: coerceWormholeVolumes(validateResult(wormhole30d, wormholeSchema, "wormhole 30d"), "wormhole 30d"),
+    wormhole7d: guardParse("wormhole 7d", wormhole7d, (value) => coerceWormholeVolumes(validateResult(value, wormholeSchema, "wormhole 7d"), "wormhole 7d")),
+    wormhole30d: guardParse("wormhole 30d", wormhole30d, (value) => coerceWormholeVolumes(validateResult(value, wormholeSchema, "wormhole 30d"), "wormhole 30d")),
     bridgeAggregators: validateResult(bridgeAggregators, bridgeAggregatorsSchema, "bridge aggregators"),
     protocols,
-    fees: countOverviewDrops(validateResult(fees, feesSchema, "fees"), "fees", ["navi-lending", "suilend", "fluid-lending", "current-lending"]),
-    revenue: countOverviewDrops(validateResult(revenue, revenueSchema, "revenue"), "revenue", ["navi-lending", "suilend", "fluid-lending", "current-lending"]),
-    yields: validateYieldRows(yields),
+    fees: guardParse("fees", fees, (value) => countOverviewDrops(validateResult(value, feesSchema, "fees"), "fees", ["navi-lending", "suilend", "fluid-lending", "current-lending"])),
+    revenue: guardParse("revenue", revenue, (value) => countOverviewDrops(validateResult(value, revenueSchema, "revenue"), "revenue", ["navi-lending", "suilend", "fluid-lending", "current-lending"])),
+    yields: guardParse("yields", yields, (value) => validateYieldRows(value)),
     merklOpportunities: validateResult(merklOpportunities, merklOpportunitiesSchema, "merkl opportunities"),
     merklCampaigns: validateResult(merklCampaigns, merklCampaignsSchema, "merkl campaigns"),
     naviPools: validateResult(naviPools, naviPoolsSchema, "navi pools"),

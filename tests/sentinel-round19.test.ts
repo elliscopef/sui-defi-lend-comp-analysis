@@ -84,8 +84,8 @@ describe("SENTINEL round 19", () => {
     const payload = (await getDashboard({})).payload;
     expect(payload.overallStatus).toBe("partial");
     expect(payload.decision_engine.confidence).toBe("degraded");
-    expect(payload.decision_engine.score).toBe(65.4);
-    expect(payload.decision_engine.posture).not.toBe("aggressive");
+    expect(payload.decision_engine.score).toBe(54.9);
+    expect(payload.decision_engine.posture).toBe("balanced");
     expect(payload.sections.pools.warnings).toContain("REQUIRED_ID_OVERRIDES is malformed JSON");
     expect(await savedScore()).toBe(65.4);
   }, 20_000);
@@ -115,7 +115,7 @@ describe("SENTINEL round 19", () => {
 
   it("requires every displayed competitor pool and keeps the other 32 GraphQL ids optional", () => {
     const rows = DECISION_SOURCE_REGISTRY.flatMap((key) => staticRequiredMembers(key).map((id) => `${key}:${id}`));
-    expect(rows).toHaveLength(106);
+    expect(rows).toHaveLength(136);
     expect(rows).toContain("yields:0669dd74-a4f9-51e7-aa66-08baf7f71995");
     expect(rows).toContain("yields:a1577bc0-3aab-4501-90f0-3c7d5dd78406");
     expect(rows).toContain("yields:b6965104-01e5-460f-ad18-d634e7d62d90");

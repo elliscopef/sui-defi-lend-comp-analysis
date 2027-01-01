@@ -650,7 +650,8 @@ describe("malformed Merkl timestamps never throw", () => {
     const response = await dashboardGet(new Request("http://localhost/api/dashboard"));
     expect(response.status).toBe(200);
     const body = (await response.json()) as DashboardPayload;
-    expect(body.sections.subsidies.data?.[0]).toMatchObject({ status: "unknown", end_utc: null });
+    expect(body.overallStatus).toBe("partial");
+    expect(body.sections.subsidies.status).not.toBe("ok");
     expect(body.sections.protocols.data).toHaveLength(4);
   });
 });

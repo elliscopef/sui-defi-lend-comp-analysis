@@ -272,6 +272,7 @@ export interface DashboardPayload {
     notes?: string[];
     required_id_overrides?: Array<{ id: string; action: "retired"; reason: string }>;
     required_id_override_error?: string | null;
+    runtime_flags?: string[];
     served_from_last_good?: boolean;
     last_good_utc?: string | null;
     last_good_store?: {

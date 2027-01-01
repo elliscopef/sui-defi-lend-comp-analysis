@@ -332,6 +332,51 @@ async function restorePoolUsdFromStore(payload: DashboardPayload): Promise<Dashb
   return payload;
 }
 
+const BALANCED_BAND_TOP = 54.9;
+
+export function runtimeFlags(): string[] {
+  const flags: string[] = [];
+  if (process.env.HTTP_REPLAY_DIR?.trim()) flags.push(`HTTP_REPLAY_DIR=${process.env.HTTP_REPLAY_DIR.trim()}`);
+  if (process.env.VITEST === "true") flags.push("VITEST=true");
+  if (process.env.ALLOW_NULL_OPTIONAL_FEE_REVENUE === "false") flags.push("ALLOW_NULL_OPTIONAL_FEE_REVENUE=false");
+  if (process.env.REQUIRED_ID_OVERRIDES?.trim()) flags.push("REQUIRED_ID_OVERRIDES=set");
+  return flags;
+}
+
+let startupLogged = false;
+function logStartupEnv(): void {
+  if (startupLogged) return;
+  startupLogged = true;
+  const overrides = readRequiredIdOverrides();
+  console.info("NAVI Intel startup", {
+    overrides: overrides.active,
+    overrideError: overrides.error,
+    flags: runtimeFlags(),
+  });
+}
+
+/** Last display rule. Degraded, partial, cached, and fallback payloads cannot stay offensive. */
+export function clampDisplayPayload(
+  payload: DashboardPayload,
+  opts: { cached?: boolean; fallback?: boolean } = {},
+): DashboardPayload {
+  const cachedOrFallback = Boolean(opts.cached || opts.fallback || payload.meta.served_from_last_good);
+  if (payload.overallStatus === "ok" && payload.decision_engine.confidence !== "degraded" && !cachedOrFallback) {
+    return payload;
+  }
+  const score = payload.decision_engine.score;
+  const posture = payload.decision_engine.posture;
+  return {
+    ...payload,
+    decision_engine: {
+      ...payload.decision_engine,
+      confidence: payload.decision_engine.confidence === "degraded" || payload.overallStatus !== "ok" ? "degraded" : payload.decision_engine.confidence,
+      score: score !== null && score > BALANCED_BAND_TOP ? BALANCED_BAND_TOP : score,
+      posture: posture === "aggressive" || posture === "selective_offense" ? "balanced" : posture,
+    },
+  };
+}
+
 export function attachStoreHealth(
   payload: DashboardPayload,
   storeStatus: "live" | "degraded",
@@ -375,6 +420,9 @@ export function attachStoreHealth(
     if (payload.overallStatus === "ok") payload.overallStatus = "partial";
   }
   if (!durability.durable && !payload.meta.served_from_last_good) payload.meta.last_good_utc = null;
+  if (durability.durable && storeStatus === "live" && reportedSavedAt && !payload.meta.served_from_last_good && payload.overallStatus === "ok") {
+    payload.meta.last_good_utc = reportedSavedAt;
+  }
   return payload;
 }
 
@@ -394,8 +442,9 @@ async function pull(trigger: "manual" | "auto" | "initial"): Promise<DashboardPa
         },
       });
       stale.decision_engine = { ...stale.decision_engine, confidence: "degraded" };
-      cache = { payload: stale, storedAt: Date.now() };
-      return stale;
+      const clamped = clampDisplayPayload(stale, { fallback: true });
+      cache = { payload: clamped, storedAt: Date.now() };
+      return clamped;
     }
     throw err;
   }
@@ -582,7 +631,11 @@ function missingRequiredNow(bundle: FetchBundle): string[] {
       ? bundle.protocols[key.slice("protocol:".length)]
       : (bundle as unknown as Record<string, { ok: boolean; data?: unknown }>)[key];
     if (!result?.ok) continue;
-    for (const member of missingStaticRequiredMembers(key, result.data)) missing.push(`${key}:${member}`);
+    try {
+      for (const member of missingStaticRequiredMembers(key, result.data)) missing.push(`${key}:${member}`);
+    } catch {
+      missing.push(`${key}:malformed`);
+    }
   }
   return missing;
 }
@@ -638,7 +691,14 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
     working = fetched;
   }
 
-  const built = buildDashboardPayload(working, trigger);
+  let built: DashboardPayload;
+  try {
+    built = buildDashboardPayload(working, trigger);
+  } catch {
+    built = buildDashboardPayload(rejectEmptySources({ ...working, yields: { ok: false, error: "yields parse threw", latencyMs: 0, status: 200 } }), trigger);
+    built.overallStatus = "partial";
+    built.decision_engine = { ...built.decision_engine, confidence: "degraded" };
+  }
   // A retained price for a coin no displayed pool uses (e.g. a delisted asset) is not a stale dashboard.
   // When the price source itself failed, stay conservative and keep the coinPrices stale flag.
   // A partial fresh map marks stale only the pools whose coin was missing from that fresh map.
@@ -738,6 +798,7 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
   const overrides = readRequiredIdOverrides();
   merged.meta.required_id_overrides = overrides.active;
   merged.meta.required_id_override_error = overrides.error;
+  merged.meta.runtime_flags = runtimeFlags();
   if (overrides.error) {
     merged.sections.pools.warnings = [...(merged.sections.pools.warnings ?? []), overrides.error];
     merged.sections.pools.status = "degraded";
@@ -816,6 +877,7 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
       merged.decision_engine = { ...merged.decision_engine, posture: "balanced" };
     }
   }
+  merged = clampDisplayPayload(merged);
   cache = { payload: merged, storedAt: Date.now() };
   return merged;
 }
@@ -825,6 +887,7 @@ export async function getDashboard(opts: {
   trigger?: "manual" | "auto" | "initial";
 }): Promise<{ payload: DashboardPayload; cooldown: boolean; cooldownRemainingMs: number }> {
   ensureUserIndexStarted();
+  logStartupEnv();
   const refresh = Boolean(opts.refresh);
   const trigger = opts.trigger ?? (refresh ? "manual" : cache ? "auto" : "initial");
 
@@ -832,7 +895,7 @@ export async function getDashboard(opts: {
     const elapsed = Date.now() - lastManualAt;
     if (lastManualAt && elapsed < COOLDOWN_MS && cache && !inflight) {
       return {
-        payload: applyUserIndex({
+        payload: clampDisplayPayload(applyUserIndex({
           ...cache.payload,
           meta: {
             ...cache.payload.meta,
@@ -841,25 +904,25 @@ export async function getDashboard(opts: {
               cooldown_remaining_ms: COOLDOWN_MS - elapsed,
             },
           },
-        }),
+        }), { cached: true }),
         cooldown: true,
         cooldownRemainingMs: COOLDOWN_MS - elapsed,
       };
     }
   } else if (cache && Date.now() - cache.storedAt < TTL_MS) {
     const age = Math.round((Date.now() - cache.storedAt) / 1000);
-    const payload = applyUserIndex({
+    const payload = clampDisplayPayload(applyUserIndex({
       ...cache.payload,
       meta: {
         ...cache.payload.meta,
         sources: cache.payload.meta.sources.map((s) => ({ ...s, cache_age_s: age })),
       },
-    });
+    }), { cached: true });
     return { payload, cooldown: false, cooldownRemainingMs: 0 };
   }
 
   if (inflight) {
-    const payload = applyUserIndex(await inflight);
+    const payload = clampDisplayPayload(applyUserIndex(await inflight), { cached: true });
     return { payload, cooldown: false, cooldownRemainingMs: 0 };
   }
 
@@ -867,6 +930,6 @@ export async function getDashboard(opts: {
     inflight = null;
   });
   if (refresh) lastManualAt = Date.now();
-  const payload = applyUserIndex(await inflight);
+  const payload = clampDisplayPayload(applyUserIndex(await inflight));
   return { payload, cooldown: false, cooldownRemainingMs: 0 };
 }

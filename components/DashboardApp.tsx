@@ -1617,6 +1617,9 @@ function MethodologyView({ payload }: { payload: DashboardPayload }) {
         <p className="mt-3">
           Override error: {payload.meta.required_id_override_error ?? "none"}
         </p>
+        <p className="mt-3">
+          Runtime flags: {(payload.meta.runtime_flags ?? []).length === 0 ? "none" : (payload.meta.runtime_flags ?? []).join(", ")}
+        </p>
       </section>
 
       <section className="card text-[14px] leading-6">

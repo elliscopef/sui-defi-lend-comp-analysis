@@ -1,3 +1,4 @@
+import { REQUIRED_NAVI_POOL_SYMBOLS } from "../lib/decision-sources";
 import { REQUIRED_ONCHAIN_POOL_IDS, REQUIRED_YIELD_POOL_IDS } from "../lib/required-members";
 import type { FetchBundle } from "../lib/fetch-bundle";
 
@@ -37,6 +38,75 @@ export function withRequiredCompetitorPools(bundle: FetchBundle): FetchBundle {
     bundle.onchainPools = {
       ...bundle.onchainPools,
       data: { ...bundle.onchainPools.data, pools: [...bundle.onchainPools.data.pools, ...extra] },
+    };
+  }
+  if (bundle.naviPools.ok) {
+    const have = new Set(bundle.naviPools.data.data.map((row) => String(row.token?.symbol ?? "").toUpperCase()));
+    const extra = REQUIRED_NAVI_POOL_SYMBOLS.filter((symbol) => !have.has(symbol)).map((symbol, index) => ({
+      id: 1000 + index,
+      totalSupplyAmount: "1000000000",
+      borrowedAmount: "0",
+      token: { symbol, decimals: 9, coinType: "0x2::sui::SUI", price: 1 },
+      oracle: { price: "1" },
+    }));
+    bundle.naviPools = { ...bundle.naviPools, data: { data: [...bundle.naviPools.data.data, ...extra] } };
+  }
+  if (bundle.naviStats.ok) {
+    const data = bundle.naviStats.data.data ?? {};
+    bundle.naviStats = {
+      ...bundle.naviStats,
+      data: { ...bundle.naviStats.data, data: { averageUtilization: 0.4, interactionUserAmount: 1, ...data } as typeof data },
+    };
+  }
+  if (bundle.dexs.ok && (bundle.dexs.data as { total30d?: number }).total30d === undefined) {
+    bundle.dexs = { ...bundle.dexs, data: { ...bundle.dexs.data, total30d: 1 } as typeof bundle.dexs.data };
+  }
+  if (bundle.bridgeAggregators.ok && bundle.bridgeAggregators.data.total24h === undefined) {
+    bundle.bridgeAggregators = { ...bundle.bridgeAggregators, data: { ...bundle.bridgeAggregators.data, total24h: 1 } };
+  }
+  if (bundle.voloVaults.ok) {
+    bundle.voloVaults = {
+      ...bundle.voloVaults,
+      data: {
+        data: bundle.voloVaults.data.data.map((row) => ({ coinPrice: 1, totalShares: 1, ...row })),
+      },
+    };
+  }
+  if (bundle.merklOpportunities.ok) {
+    bundle.merklOpportunities = {
+      ...bundle.merklOpportunities,
+      data: bundle.merklOpportunities.data.map((row) => ({ status: "LIVE", ...row })),
+    };
+  }
+  if (bundle.merklCampaigns.ok) {
+    bundle.merklCampaigns = {
+      ...bundle.merklCampaigns,
+      data: bundle.merklCampaigns.data.map((row) => ({ apr: 1, ...row, startTimestamp: row.startTimestamp ?? 1_700_000_000 })),
+    };
+  }
+  if (bundle.onchainPools.ok) {
+    bundle.onchainPools = {
+      ...bundle.onchainPools,
+      data: {
+        ...bundle.onchainPools.data,
+        pools: bundle.onchainPools.data.pools.map((pool) => ({
+          ...pool,
+          decimals: pool.decimals ?? 9,
+          coin_type: pool.coin_type ?? "0x2::sui::SUI",
+        })),
+      },
+    };
+  }
+  if (bundle.yields.ok) {
+    bundle.yields = {
+      ...bundle.yields,
+      data: {
+        data: bundle.yields.data.data.map((row) => ({
+          ...row,
+          project: row.project || "suilend",
+          symbol: row.symbol || "STUB",
+        })),
+      },
     };
   }
   return bundle;

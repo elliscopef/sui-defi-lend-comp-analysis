@@ -76,7 +76,7 @@ function overviewValue(
 ): number | null {
   if (!overview.ok) return null;
   if (!overview.data || !Array.isArray(overview.data.protocols)) return null;
-  const hit = overview.data.protocols.find((p) => p.slug === slug);
+  const hit = overview.data.protocols.find((p) => p && p.slug === slug);
   const v = hit?.[field];
   return typeof v === "number" ? v : null;
 }

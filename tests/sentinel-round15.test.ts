@@ -97,7 +97,7 @@ describe("SENTINEL round 15 membership, prices, and bounds", () => {
     expect(restarted.overallStatus).toBe("ok");
   });
 
-  it("removing a non-core member returns the dashboard to ok", async () => {
+  it("removing a displayed NAVI pool stays partial", async () => {
     await coldReset();
     await run(positiveMacro(realBundle()));
     const next = positiveMacro(realBundle());
@@ -107,10 +107,10 @@ describe("SENTINEL round 15 membership, prices, and bounds", () => {
       });
     }
     const payload = await run(next);
-    expect(payload.overallStatus).toBe("ok");
+    expect(payload.overallStatus).toBe("partial");
     resetLastGoodMemory();
     const restarted = await run(next);
-    expect(restarted.overallStatus).toBe("ok");
+    expect(restarted.overallStatus).toBe("partial");
   });
 
   it("removing a core NAVI pool stays incomplete and does not auto-delist", async () => {

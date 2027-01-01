@@ -13,6 +13,7 @@ function apiField(value: unknown, kind: FieldKind, opts?: { allowZero?: boolean 
 import type { FetchResult } from "./http";
 import { PROTOCOL_FETCH_SLUGS } from "./endpoints";
 import { normalizeCoinType } from "./user-index/symbols";
+import { secondaryFieldsInvalid } from "./field-specs";
 import {
   allowNullOptionalFeeRevenue,
   applyRequiredIdOverrides,
@@ -69,6 +70,13 @@ const REQUIRED_YIELD_PROJECTS = ["suilend", "fluid-lending", "current"] as const
 const LENDING_PROTOCOL_SLUGS = new Set(["navi-lending", "suilend", "fluid-lending", "current-lending"]);
 /** Static core NAVI pools. Membership never follows whatever the last healthy run happened to contain. */
 export const CORE_NAVI_REQUIRED_SYMBOLS = ["USDC", "USDSUI", "SUI"] as const;
+/** Every NAVI pool displayed on the 2027-01-01 capture. Only the core pools cannot be overridden. */
+export const REQUIRED_NAVI_POOL_SYMBOLS = [
+  "SUI", "WUSDC", "WUSDT", "WETH", "CETUS", "VSUI", "HASUI", "NAVX", "WBTC", "AUSD",
+  "USDC", "SUIETH", "USDY", "NS", "STBTC", "DEEP", "FDUSD", "BLUE", "BUCK", "SUIUSDT",
+  "STSUI", "LBTC", "SOL", "WAL", "HAEDAL", "XBTC", "IKA", "ENZOBTC", "MBTC", "YBTC.B",
+  "XAUM", "SUIUSDE", "USDSUI",
+] as const;
 export const USDSUI_COIN_TYPE = "0x44f838219cf67b058f3b37907b655f226153c18e33dfcd0da559a844fea9b1c1::usdsui::USDSUI";
 export const REQUIRED_PRICE_COINS = [SUI_COIN_TYPE, USDC_COIN_TYPE, USDSUI_COIN_TYPE] as const;
 /** Live token supplies captured for per-token bounds. A value at or above 1000x live fails. */
@@ -165,7 +173,8 @@ function overviewRows(data: unknown): Array<{ slug?: unknown; total30d?: unknown
 
 function overviewHasRequiredRows(data: unknown): boolean {
   const protocols = overviewRows(data);
-  if (!protocols || protocols.length === 0) return false;
+    if (!protocols || protocols.length === 0) return false;
+    if (protocols.some((row) => !row || typeof row !== "object" || typeof row.slug !== "string" || !row.slug)) return false;
   const keyed = protocols.filter((row) => typeof row.slug === "string" && row.slug);
   const deduped = dedupeKeyed(
     keyed,
@@ -308,7 +317,7 @@ export function staticRequiredMembers(key: string): string[] {
   if (key === "chains") ids = ["Sui"];
   else if (key === "fees" || key === "revenue") ids = [...REQUIRED_PROTOCOL_SLUGS];
   else if (key === "yields") ids = [...REQUIRED_YIELD_POOL_IDS];
-  else if (key === "naviPools") ids = [...CORE_NAVI_REQUIRED_SYMBOLS];
+  else if (key === "naviPools") ids = [...REQUIRED_NAVI_POOL_SYMBOLS];
   else if (key === "onchainPools") ids = [...REQUIRED_ONCHAIN_POOL_IDS];
   else if (key === "coinPrices") ids = [...REQUIRED_PRICE_COINS];
   else if (key === "graphqlPools") ids = [...REQUIRED_GRAPHQL_POOL_IDS];
@@ -326,7 +335,7 @@ export function presentRequiredMembers(key: string, data: unknown): string[] {
     const rows = data && typeof data === "object" ? (data as { data?: Array<{ token?: { symbol?: string } }> }).data : null;
     if (!Array.isArray(rows)) return [];
     const symbols = new Set(rows.map((row) => String(row.token?.symbol ?? "").toUpperCase()));
-    return required.filter((symbol) => symbols.has(symbol));
+    return required.filter((symbol) => symbols.has(symbol.toUpperCase()));
   }
   if (key === "coinPrices") {
     if (!data || typeof data !== "object") return [];
@@ -338,13 +347,13 @@ export function presentRequiredMembers(key: string, data: unknown): string[] {
   }
   if ((key === "fees" || key === "revenue")) {
     const rows = overviewRows(data) ?? [];
-    const slugs = new Set(rows.map((row) => String(row.slug ?? "")));
+    const slugs = new Set(rows.filter((row) => row && typeof row === "object").map((row) => String(row.slug ?? "")));
     return required.filter((slug) => slugs.has(slug));
   }
   if (key === "yields") {
     const rows = data && typeof data === "object" ? (data as { data?: Array<{ chain?: string; pool?: string }> }).data : null;
     if (!Array.isArray(rows)) return [];
-    const pools = new Set(rows.filter((row) => row.chain === "Sui").map((row) => String(row.pool ?? "")));
+    const pools = new Set(rows.filter((row) => row && row.chain === "Sui").map((row) => String(row.pool ?? "")));
     return required.filter((pool) => pools.has(pool));
   }
   if (key === "onchainPools") {
@@ -384,7 +393,7 @@ export function requiredMembersFor(key: string, data: unknown, bundle?: FetchBun
   if (key === "yields") {
     const rows = data && typeof data === "object" ? (data as { data?: Array<{ chain?: string; project?: string }> }).data : null;
     if (!Array.isArray(rows)) return [];
-    return [...new Set(rows.filter((row) => row.chain === "Sui").map((row) => String(row.project)).filter((project) => (REQUIRED_YIELD_PROJECTS as readonly string[]).includes(project)))];
+    return [...new Set(rows.filter((row) => row && row.chain === "Sui").map((row) => String(row.project)).filter((project) => (REQUIRED_YIELD_PROJECTS as readonly string[]).includes(project)))];
   }
   if (key === "naviPools") {
     const rows = data && typeof data === "object" ? (data as { data?: Array<{ id?: unknown; token?: { symbol?: string } }> }).data : null;
@@ -448,6 +457,7 @@ function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: Sou
   if ((result.droppedRequired?.length ?? 0) > 0) return true;
   if ((result.malformedCount ?? 0) > 0) return true;
   if (missingStaticRequiredMembers(key, data, context.delisted).length > 0) return true;
+  if (secondaryFieldsInvalid(key, data)) return true;
 
   if (key === "chains") {
     if (!Array.isArray(data) || data.length === 0) return true;
@@ -479,6 +489,7 @@ function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: Sou
   if (key === "yields") {
     const rows = data && typeof data === "object" ? (data as { data?: unknown }).data : null;
     if (!Array.isArray(rows) || rows.length === 0) return true;
+    if (rows.some((row) => !row || typeof row !== "object" || Object.keys(row as object).length === 0)) return true;
     if (rows.some((row) => {
       if (!row || typeof row !== "object") return true;
       const tvl = (row as { tvlUsd?: unknown }).tvlUsd;
@@ -688,7 +699,11 @@ function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: Sou
  * rather than live.
  */
 export function sourceIsIncomplete(key: string, result: FetchResult<unknown>, context: SourceValidationContext = {}): boolean {
-  return sourceIsInvalid(key, result, context);
+  try {
+    return sourceIsInvalid(key, result, context);
+  } catch {
+    return true;
+  }
 }
 
 export function sourceIsEmpty(key: string, result: FetchResult<unknown>): boolean {
