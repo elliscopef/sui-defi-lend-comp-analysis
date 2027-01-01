@@ -259,8 +259,8 @@ function finalizeStatus(payload: DashboardPayload, previous: DashboardPayload | 
   );
   payload.meta.served_from_last_good = Boolean(payload.meta.served_from_last_good || used);
   payload.meta.last_good_utc = payload.meta.served_from_last_good
-    ? previous?.valuationTimestampUtc ?? payload.valuationTimestampUtc
-    : payload.valuationTimestampUtc;
+    ? previous?.valuationTimestampUtc ?? null
+    : null;
   if (degraded || payload.meta.served_from_last_good) {
     if (payload.overallStatus === "ok") payload.overallStatus = "partial";
     payload.meta.refresh = {
@@ -374,6 +374,7 @@ export function attachStoreHealth(
     payload.decision_engine = { ...payload.decision_engine, confidence: "degraded" };
     if (payload.overallStatus === "ok") payload.overallStatus = "partial";
   }
+  if (!durability.durable && !payload.meta.served_from_last_good) payload.meta.last_good_utc = null;
   return payload;
 }
 
@@ -793,16 +794,27 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
     storeStatus = "degraded";
     merged = attachStoreHealth(merged, storeStatus, fetchedAt);
   }
-  if (safety.healthyScore === null && !baselineMayBeSaved(merged, registryHealthy)) {
+  if (merged.overallStatus !== "ok") {
+    merged = rescoreDecisionFromPayload(merged, safety);
     const score = merged.decision_engine.score;
+    const cappedScore =
+      safety.healthyScore !== null
+        ? score !== null && score > safety.healthyScore
+          ? safety.healthyScore
+          : score
+        : score !== null && score > 54.9
+          ? 54.9
+          : score;
+    const offensive = merged.decision_engine.posture === "aggressive" || merged.decision_engine.posture === "selective_offense";
     merged.decision_engine = {
       ...merged.decision_engine,
-      score: score !== null && score > 54.9 ? 54.9 : score,
-      posture:
-        merged.decision_engine.posture === "aggressive" || merged.decision_engine.posture === "selective_offense"
-          ? "balanced"
-          : merged.decision_engine.posture,
+      confidence: "degraded",
+      score: cappedScore,
+      posture: safety.healthyScore === null && offensive ? "balanced" : merged.decision_engine.posture,
     };
+    if (coreWarnings.length && (merged.decision_engine.posture === "aggressive" || merged.decision_engine.posture === "selective_offense")) {
+      merged.decision_engine = { ...merged.decision_engine, posture: "balanced" };
+    }
   }
   cache = { payload: merged, storedAt: Date.now() };
   return merged;

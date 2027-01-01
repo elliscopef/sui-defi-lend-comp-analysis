@@ -12,7 +12,7 @@ The required set is:
 - every major competitor on-chain reserve id in `REQUIRED_ONCHAIN_POOL_IDS`
 - the configured Volo vault ids in `lib/required-members.ts`
 
-Major competitor pools are the SUI, USDC, USDSUI, and SSUI pools of Suilend, Current, and Fluid, plus every other pool of those protocols at or above $1M TVL on the 2027-01-01 capture.
+Every displayed competitor pool on the 2027-01-01 capture is required, including the smaller Suilend USDT, Current USDT, and Current WBTC pools. The other 32 NAVI GraphQL pool ids are optional, and a present row must still be valid.
 
 Every other row is optional. An optional row may be absent. It may not be malformed.
 
@@ -30,7 +30,7 @@ A value must be the literal `"retired"`, or an object `{ "value": null, "reason"
 
 Core NAVI pools `naviPools:USDC`, `naviPools:USDSUI`, `naviPools:SUI`, and GraphQL ids `0`, `10`, and `34` cannot be retired by override.
 
-Malformed JSON is not ignored. The dashboard degrades and shows the error. Active overrides are shown on the methodology view.
+Malformed JSON, an unknown key, or a wrong-case key is not ignored. The dashboard degrades, caps the displayed score, and shows the error. Active overrides are shown on the methodology view.
 
 ## Optional fee and revenue nulls
 

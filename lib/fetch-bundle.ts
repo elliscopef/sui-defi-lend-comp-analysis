@@ -229,21 +229,25 @@ export function validateSuiRows<T extends { name?: string; tvl?: number }>(
     return { ok: false, error: `${label} malformed: expected an array`, latencyMs: result.latencyMs, status: result.status };
   }
   const kept: T[] = [];
-  let droppedCount = 0;
+  let filteredCount = 0;
+  let malformedCount = 0;
   const droppedRequired: string[] = [];
   for (const row of result.data) {
     if (!row || typeof row !== "object" || !valid(row)) {
-      droppedCount += 1;
+      malformedCount += 1;
       if (row && typeof row === "object" && isSui(row)) droppedRequired.push(`${label}:Sui`);
+      continue;
+    }
+    if (!isSui(row)) {
+      filteredCount += 1;
       continue;
     }
     kept.push(row);
   }
-  if (droppedCount) console.info(`${label} dropped ${droppedCount} rows`);
-  if (droppedRequired.length) {
-    return { ok: false, error: `${label} malformed: invalid Sui row`, latencyMs: result.latencyMs, status: result.status };
+  if (malformedCount) {
+    return { ok: false, error: `${label} malformed: ${malformedCount} malformed rows`, latencyMs: result.latencyMs, status: result.status };
   }
-  return { ok: true, data: kept, latencyMs: result.latencyMs, status: result.status, droppedCount, droppedRequired };
+  return { ok: true, data: kept, latencyMs: result.latencyMs, status: result.status, droppedCount: filteredCount, filteredCount, malformedCount, droppedRequired };
 }
 
 export function validateYieldRows(
@@ -255,43 +259,33 @@ export function validateYieldRows(
     return { ok: false, error: "yields malformed: expected data array", latencyMs: result.latencyMs, status: result.status };
   }
   const kept: YieldPool[] = [];
-  let droppedCount = 0;
+  let filteredCount = 0;
+  let malformedCount = 0;
   const droppedRequired: string[] = [];
   const requiredPools = new Set<string>(REQUIRED_YIELD_POOL_IDS);
   for (const row of rows) {
-    const valid =
-      row &&
-      typeof row.pool === "string" &&
-      typeof row.project === "string" &&
-      typeof row.symbol === "string" &&
-      typeof row.chain === "string";
-    if (!valid) {
-      droppedCount += 1;
+    const identified = row && typeof row.pool === "string" && row.pool && typeof row.project === "string" && row.project;
+    const chain = row && typeof row.chain === "string" ? row.chain : "";
+    if (!identified || !chain) {
+      malformedCount += 1;
       if (row && typeof row.pool === "string" && requiredPools.has(row.pool)) droppedRequired.push(`yields:${row.pool}`);
-      else if (row?.chain === "Sui") {
-        return { ok: false, error: "yields malformed: invalid Sui row", latencyMs: result.latencyMs, status: result.status };
-      }
       continue;
     }
-    if (row.chain !== "Sui") {
-      droppedCount += 1;
+    if (chain !== "Sui") {
+      filteredCount += 1;
       if (requiredPools.has(row.pool)) droppedRequired.push(`yields:${row.pool}`);
+      continue;
+    }
+    if (typeof row.symbol !== "string") {
+      malformedCount += 1;
       continue;
     }
     kept.push(row);
   }
-  if (droppedCount) console.info(`yields dropped ${droppedCount} rows`);
-  if (droppedRequired.length) {
-    return {
-      ok: true,
-      data: { data: kept },
-      latencyMs: result.latencyMs,
-      status: result.status,
-      droppedCount,
-      droppedRequired,
-    };
+  if (malformedCount || droppedRequired.length) {
+    return { ok: false, error: `yields malformed: ${malformedCount} malformed rows`, latencyMs: result.latencyMs, status: result.status };
   }
-  return { ok: true, data: { data: kept }, latencyMs: result.latencyMs, status: result.status, droppedCount, droppedRequired };
+  return { ok: true, data: { data: kept }, latencyMs: result.latencyMs, status: result.status, droppedCount: filteredCount, filteredCount, malformedCount, droppedRequired };
 }
 
 export function coerceWormholeVolumes<T>(result: FetchResult<T>, label: string): FetchResult<T> {
@@ -324,28 +318,32 @@ export function countOverviewDrops<T extends { protocols?: Array<{ slug?: unknow
   const rows = result.data?.protocols;
   if (!Array.isArray(rows)) return result;
   const kept = [];
-  let droppedCount = 0;
+  let malformedCount = 0;
   const droppedRequired: string[] = [];
   for (const row of rows) {
     if (!row || typeof row.slug !== "string" || !row.slug) {
-      droppedCount += 1;
+      malformedCount += 1;
       continue;
     }
     kept.push(row);
   }
-  if (droppedCount) console.info(`${label} dropped ${droppedCount} rows with no slug`);
   const present = new Set(kept.map((row) => String(row.slug)));
   for (const slug of requiredSlugs) {
     if (!present.has(slug) && rows.some((row) => row && (row as { slug?: unknown }).slug === slug)) {
       droppedRequired.push(`${label}:${slug}`);
     }
   }
+  if (malformedCount || droppedRequired.length) {
+    return { ok: false, error: `${label} malformed: ${malformedCount} rows with no slug`, latencyMs: result.latencyMs, status: result.status };
+  }
   return {
     ok: true,
     data: { ...result.data, protocols: kept },
     latencyMs: result.latencyMs,
     status: result.status,
-    droppedCount,
+    droppedCount: 0,
+    filteredCount: 0,
+    malformedCount,
     droppedRequired,
   };
 }

@@ -58,8 +58,8 @@ describe("SENTINEL round 18 required pools and overrides", () => {
     const rows = ["yields", "onchainPools", "naviPools", "graphqlPools"].flatMap((key) =>
       staticRequiredMembers(key).map((id) => `${key}:${id}`),
     );
-    expect(staticRequiredMembers("yields")).toHaveLength(25);
-    expect(staticRequiredMembers("onchainPools")).toHaveLength(17);
+    expect(staticRequiredMembers("yields")).toHaveLength(39);
+    expect(staticRequiredMembers("onchainPools")).toHaveLength(30);
     expect(rows).toContain(`yields:${SUILEND_SSUI_YIELD_POOL_ID}`);
     expect(rows).toContain("onchainPools:suilend:SSUI");
     expect(staticRequiredMembers("yields")).not.toContain("suilend");
@@ -175,8 +175,7 @@ describe("SENTINEL round 18 required pools and overrides", () => {
       (row) => row.name === "Sui",
       (row) => typeof row.name === "string" && typeof row.tvl === "number",
     );
-    expect(chains.ok).toBe(true);
-    expect(chains.ok && chains.droppedCount).toBe(1);
+    expect(chains.ok).toBe(false);
 
     const dropped = validateYieldRows({
       ok: true,
@@ -189,17 +188,14 @@ describe("SENTINEL round 18 required pools and overrides", () => {
       latencyMs: 1,
       status: 200,
     });
-    expect(dropped.ok).toBe(true);
-    expect(dropped.ok && dropped.droppedCount).toBe(2);
-    expect(dropped.ok && dropped.droppedRequired).toEqual([`yields:${SUILEND_SSUI_YIELD_POOL_ID}`]);
-    expect(sourceIsIncomplete("yields", dropped, {})).toBe(true);
+    expect(dropped.ok).toBe(false);
 
     const fees = countOverviewDrops(
       { ok: true, data: { protocols: [{ slug: "navi-lending", total30d: 1 }, { total30d: 2 }] }, latencyMs: 1, status: 200 },
       "fees",
       ["navi-lending"],
     );
-    expect(fees.ok && fees.droppedCount).toBe(1);
+    expect(fees.ok).toBe(false);
   });
 
   it("keeps null optional fee values while ALLOW_NULL_OPTIONAL_FEE_REVENUE defaults to true", () => {
@@ -213,13 +209,24 @@ describe("SENTINEL round 18 required pools and overrides", () => {
     optional.total30d = null as never;
     const result = { ok: true as const, data, latencyMs: 1, status: 200 };
     expect(sourceIsIncomplete("fees", result, { bundle: { ...bundle, fees: result } })).toBe(false);
+    expect(bundle.revenue.ok).toBe(true);
+    if (!bundle.revenue.ok) throw new Error("revenue");
+    const revenueData = structuredClone(bundle.revenue.data);
+    const optionalRevenue = (revenueData.protocols ?? []).find((row) => row.slug && !["navi-lending", "suilend", "fluid-lending", "current-lending"].includes(row.slug));
+    expect(optionalRevenue?.slug).toEqual(expect.any(String));
+    if (!optionalRevenue) throw new Error("optional revenue");
+    optionalRevenue.total30d = null as never;
+    const revenueResult = { ok: true as const, data: revenueData, latencyMs: 1, status: 200 };
+    expect(sourceIsIncomplete("revenue", revenueResult, { bundle: { ...bundle, revenue: revenueResult } })).toBe(false);
     process.env.ALLOW_NULL_OPTIONAL_FEE_REVENUE = "false";
     expect(sourceIsIncomplete("fees", result, { bundle: { ...bundle, fees: result } })).toBe(true);
+    expect(sourceIsIncomplete("revenue", revenueResult, { bundle: { ...bundle, revenue: revenueResult } })).toBe(true);
   });
 
   it("fingerprints revenue rows independently of key order", () => {
     expect(stableFingerprint({ slug: "navi-lending", total30d: 1 })).toBe(stableFingerprint({ total30d: 1, slug: "navi-lending" }));
     expect(stableFingerprint({ slug: "navi-lending", total30d: 1 })).toBe('{"slug":"navi-lending","total30d":1}');
+    expect(stableFingerprint({ nested: { b: 2, a: 1 }, slug: "navi-lending" })).toBe(stableFingerprint({ slug: "navi-lending", nested: { a: 1, b: 2 } }));
   });
 
   it("coerces Wormhole decimal strings through the adapter and saves the live score", async () => {

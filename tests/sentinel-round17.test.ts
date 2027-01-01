@@ -228,7 +228,7 @@ describe("SENTINEL round 17 live replay and bounds", () => {
 
   it("counts the required set exactly", () => {
     const rows = DECISION_SOURCE_REGISTRY.flatMap((key) => staticRequiredMembers(key).map((id) => `${key}:${id}`));
-    expect(rows).toHaveLength(79);
+    expect(rows).toHaveLength(106);
     expect(rows).toContain("yields:f57bcee2-9eac-565b-a9a9-88c15e040196");
     expect(rows).toContain("onchainPools:suilend:SSUI");
     expect(rows).not.toContain("yields:suilend");

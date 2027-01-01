@@ -7,6 +7,8 @@ export interface FetchOk<T> {
   status: number;
   droppedCount?: number;
   droppedRequired?: string[];
+  filteredCount?: number;
+  malformedCount?: number;
 }
 
 export interface FetchFail {

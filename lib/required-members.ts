@@ -31,6 +31,20 @@ export const REQUIRED_YIELD_POOL_IDS = [
   "5ace5e93-9d9d-5e9f-9aa5-281f58d674f3",
   "2a02b43a-25de-52e2-b15b-8dfd327b7ecb",
   "b8e526f2-3425-59be-a7f4-8f767520e638",
+  "f771ea22-d9ef-5c3c-8fe4-0dba5bef6ac0",
+  "d69742e2-3113-51d0-8416-4a2f88eb0292",
+  "70574b0f-9bf6-5142-877a-297691287155",
+  "42efe428-645a-5e00-b1dd-92144faf29af",
+  "0669dd74-a4f9-51e7-aa66-08baf7f71995",
+  "06435b4a-5039-588f-9374-afda1e3c9589",
+  "a1577bc0-3aab-4501-90f0-3c7d5dd78406",
+  "b6965104-01e5-460f-ad18-d634e7d62d90",
+  "f72ded5e-e287-52d6-afe9-90bc1ff523f9",
+  "1cddcae5-6900-4cbc-9716-8c52db802bcb",
+  "6716a4fb-9c9f-567c-a84a-36bad8046cbe",
+  "da0b83e4-257b-53e2-a125-540a76bb00a9",
+  "5031c9e1-3292-59ab-af27-92d5bd7bfbe8",
+  "8158bbfb-5ba7-551e-8802-c8933cc3816d",
 ] as const;
 
 export const SUILEND_SSUI_YIELD_POOL_ID = "f57bcee2-9eac-565b-a9a9-88c15e040196";
@@ -54,6 +68,27 @@ export const REQUIRED_ONCHAIN_POOL_IDS = [
   "suilend:USDC",
   "suilend:USDSUI",
   "suilend:WBTC",
+  "suilend:WAL",
+  "suilend:LBTC",
+  "suilend:XBTC",
+  "suilend:SEND",
+  "suilend:USDT",
+  "suilend:SOL",
+  "suilend:AUSD",
+  "suilend:IKA",
+  "suilend:STRATSUI",
+  "suilend:ISUI",
+  "current:USDT",
+  "current:WBTC",
+  "current:USDB",
+] as const;
+
+/** NAVI GraphQL pool ids other than 0, 10, and 34. Optional, but a present row must still be valid. */
+export const OPTIONAL_GRAPHQL_POOL_IDS = [
+  "1", "2", "3", "4", "5", "6", "7", "8", "9",
+  "11", "12", "13", "14", "15", "16", "17", "18", "19",
+  "20", "21", "22", "23", "24", "25", "26", "27", "28", "29",
+  "30", "31", "32", "33",
 ] as const;
 
 /** Volo vault ids observed on the 2027-01-01 live capture. Retire one with REQUIRED_ID_OVERRIDES. */
@@ -131,7 +166,13 @@ function parseRequiredIdOverrides(raw: string): OverrideRead {
     return { active: [], error };
   }
   const active: ActiveOverride[] = [];
+  const known = knownOverrideKeys();
   for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!known.has(id)) {
+      const error = `REQUIRED_ID_OVERRIDES key ${id} is unknown or has the wrong case`;
+      console.error(error);
+      return { active: [], error };
+    }
     if ((CORE_NAVI_OVERRIDE_KEYS as readonly string[]).includes(id)) {
       const error = `REQUIRED_ID_OVERRIDES cannot retire core NAVI pool ${id}`;
       console.error(error);
@@ -146,6 +187,29 @@ function parseRequiredIdOverrides(raw: string): OverrideRead {
     active.push({ id, action: "retired", reason });
   }
   return { active, error: null };
+}
+
+export function knownOverrideKeys(): Set<string> {
+  const keys = new Set<string>();
+  for (const id of REQUIRED_YIELD_POOL_IDS) keys.add(`yields:${id}`);
+  for (const id of REQUIRED_ONCHAIN_POOL_IDS) keys.add(`onchainPools:${id}`);
+  for (const id of REQUIRED_VOLO_VAULT_IDS) keys.add(`voloVaults:${id}`);
+  for (const id of REQUIRED_GRAPHQL_POOL_IDS) keys.add(`graphqlPools:${id}`);
+  for (const id of CORE_NAVI_OVERRIDE_KEYS) keys.add(id);
+  keys.add("chains:Sui");
+  for (const slug of ["navi-lending", "suilend", "fluid-lending", "current-lending"]) {
+    keys.add(`fees:${slug}`);
+    keys.add(`revenue:${slug}`);
+  }
+  for (const coin of [
+    "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI",
+    "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC",
+    "0x44f838219cf67b058f3b37907b655f226153c18e33dfcd0da559a844fea9b1c1::usdsui::USDSUI",
+  ]) keys.add(`coinPrices:${coin}`);
+  for (const slug of ["navi-lending", "suilend", "fluid-lending", "current-lending", "volo-lst", "volo-vault", "navi-curator"]) {
+    keys.add(`protocol:${slug}:protocol:${slug}`);
+  }
+  return keys;
 }
 
 export function applyRequiredIdOverrides(ids: string[]): string[] {

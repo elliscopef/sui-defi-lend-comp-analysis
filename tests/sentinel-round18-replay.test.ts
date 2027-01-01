@@ -40,6 +40,10 @@ describe("SENTINEL round 18 HTTP replay", () => {
     });
     expect(failed).toEqual([]);
     expect(DECISION_SOURCE_REGISTRY).toHaveLength(29);
+    expect(bundle.chains.ok && bundle.chains.malformedCount).toBe(0);
+    expect(bundle.yields.ok && bundle.yields.malformedCount).toBe(0);
+    expect(bundle.fees.ok && bundle.fees.malformedCount).toBe(0);
+    expect(bundle.revenue.ok && bundle.revenue.malformedCount).toBe(0);
 
     const built = buildDashboardPayload(bundle, "initial");
     const rows = built.sections.pools.data ?? [];

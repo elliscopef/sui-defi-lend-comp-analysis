@@ -446,6 +446,7 @@ function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: Sou
   const data = result.data;
   if (data == null) return true;
   if ((result.droppedRequired?.length ?? 0) > 0) return true;
+  if ((result.malformedCount ?? 0) > 0) return true;
   if (missingStaticRequiredMembers(key, data, context.delisted).length > 0) return true;
 
   if (key === "chains") {

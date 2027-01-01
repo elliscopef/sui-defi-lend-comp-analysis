@@ -29,6 +29,17 @@ function splitTopLevel(value: string, separator: string): string[] {
   return parts;
 }
 
+function topLevelMarker(value: string): number {
+  let depth = 0;
+  for (let index = 0; index < value.length - 1; index += 1) {
+    const char = value[index];
+    if (char === "<") depth += 1;
+    if (char === ">") depth -= 1;
+    if (depth === 0 && char === ":" && value[index + 1] === ":") return index;
+  }
+  return -1;
+}
+
 function padAddress(addr: string): string | null {
   const hex = addr.replace(/^0x/i, "");
   if (!/^[0-9a-fA-F]+$/.test(hex) || hex.length > 64) return null;
@@ -52,7 +63,7 @@ export function normalizeCoinType(raw: string | null | undefined): string | null
   if (!raw) return null;
   const value = raw.trim();
   if (!value) return null;
-  const marker = value.indexOf("::");
+  const marker = topLevelMarker(value);
   if (marker < 0) {
     if (value.includes("<")) return normalizeTypeParams(value);
     return value;
