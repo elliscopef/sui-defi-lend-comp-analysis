@@ -32,11 +32,12 @@ export function confirmFluidMerklCampaign(input: MerklConfirmInput): MerklConfir
   const matchesBudget = budget !== null && Math.abs(budget - FLUID_MERKL_EXPECTED.budget_sui) < 1;
   const matchesEnd = endDate === FLUID_MERKL_EXPECTED.end_date_utc;
   const mismatch = !(matchesBudget && matchesEnd);
-  let note = "Live Merkl API confirms 1.8M SUI ending 2027-01-18.";
-  if (budget === null || endDate === null) {
-    note = "Live Merkl API did not return a complete Fluid campaign budget or end date.";
-  } else if (mismatch) {
-    note = `Live Merkl API reports ${budget.toLocaleString("en-US")} SUI ending ${endDate}; expected 1,800,000 SUI ending 2027-01-18.`;
+  let note = "Live Merkl API did not return a complete Fluid campaign budget or end date.";
+  if (budget !== null && endDate !== null) {
+    note = `Live Merkl API reports ${budget.toLocaleString("en-US")} SUI ending ${endDate}. Countdown uses this live end timestamp.`;
+    if (mismatch) {
+      note += " Watchlist expected 1,800,000 SUI ending 2027-01-18; the live campaign differs.";
+    }
   }
   return {
     budget_sui: budget,

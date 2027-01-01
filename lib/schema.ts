@@ -43,7 +43,37 @@ export const naviStatsSchema = z.object({
   }).passthrough(),
 }).passthrough();
 
-export const merklListSchema = z.array(z.record(z.string(), z.unknown()));
+export const merklOpportunitySchema = z
+  .object({
+    id: z.string(),
+    name: z.string().optional(),
+    apr: z.number().optional(),
+    tvl: z.number().optional(),
+    dailyRewards: z.number().optional(),
+    protocol: z
+      .object({
+        id: z.string().optional(),
+        name: z.string().optional(),
+      })
+      .passthrough()
+      .optional(),
+  })
+  .passthrough();
+
+export const merklCampaignSchema = z
+  .object({
+    campaignId: z.string(),
+    startTimestamp: z.number(),
+    endTimestamp: z.number(),
+    amount: z.union([z.string(), z.number()]),
+    opportunityId: z.string().optional(),
+    type: z.string().optional(),
+  })
+  .passthrough();
+
+export const merklOpportunitiesSchema = z.array(merklOpportunitySchema);
+export const merklCampaignsSchema = z.array(merklCampaignSchema);
+export const merklListSchema = merklCampaignsSchema;
 
 export const llamaProtocolSchema = z
   .object({
@@ -72,6 +102,108 @@ export const voloVaultsSchema = z.object({
     }).passthrough(),
   ),
 }).passthrough();
+
+export const llamaOverviewSchema = z
+  .object({
+    protocols: z
+      .array(
+        z
+          .object({
+            slug: z.string().optional(),
+            total24h: z.number().nullable().optional(),
+            total7d: z.number().nullable().optional(),
+            total30d: z.number().nullable().optional(),
+          })
+          .passthrough(),
+      )
+      .optional(),
+    total24h: z.number().nullable().optional(),
+    total7d: z.number().nullable().optional(),
+    total30d: z.number().nullable().optional(),
+    change_1d: z.number().nullable().optional(),
+    change_7d: z.number().nullable().optional(),
+  })
+  .passthrough();
+
+export const suiPriceSchema = z
+  .object({
+    coins: z.record(
+      z.string(),
+      z
+        .object({
+          price: z.number(),
+          timestamp: z.number().optional(),
+        })
+        .passthrough(),
+    ),
+  })
+  .passthrough();
+
+export const suiPctSchema = z
+  .object({
+    coins: z.record(z.string(), z.number()),
+  })
+  .passthrough();
+
+export const wormholeSchema = z
+  .object({
+    txs: z
+      .array(
+        z
+          .object({
+            chain: z.number().optional(),
+            volume: z.union([z.string(), z.number()]).optional(),
+            destinations: z
+              .array(
+                z
+                  .object({
+                    chain: z.number().optional(),
+                    volume: z.union([z.string(), z.number()]).optional(),
+                  })
+                  .passthrough(),
+              )
+              .optional(),
+          })
+          .passthrough(),
+      )
+      .optional(),
+  })
+  .passthrough();
+
+export const graphqlUsersSchema = z
+  .object({
+    data: z
+      .object({
+        naviStorage: z.unknown().optional(),
+        suilendMarket: z.unknown().optional(),
+      })
+      .passthrough()
+      .optional(),
+  })
+  .passthrough();
+
+export const graphqlPoolsSchema = z
+  .object({
+    data: z
+      .object({
+        address: z
+          .object({
+            dynamicFields: z
+              .object({
+                nodes: z.array(z.unknown()).optional(),
+              })
+              .passthrough()
+              .optional(),
+          })
+          .passthrough()
+          .optional(),
+      })
+      .passthrough()
+      .optional(),
+  })
+  .passthrough();
+
+export const coinPricesSchema = z.record(z.string(), z.number());
 
 export function validateOrFail<T>(
   schema: z.ZodType<T>,

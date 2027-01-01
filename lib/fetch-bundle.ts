@@ -13,14 +13,22 @@ import {
 import { beginRefreshProgress, finishRefreshProgress, tickRefreshProgress } from "./refresh-progress";
 import {
   chainsSchema,
+  coinPricesSchema,
+  graphqlPoolsSchema,
+  graphqlUsersSchema,
   historicalChainTvlSchema,
+  llamaOverviewSchema,
   llamaProtocolSchema,
-  merklListSchema,
+  merklCampaignsSchema,
+  merklOpportunitiesSchema,
   naviPoolsSchema,
   naviStatsSchema,
   stablecoinsSchema,
+  suiPctSchema,
+  suiPriceSchema,
   validateOrFail,
   voloVaultsSchema,
+  wormholeSchema,
   yieldsSchema,
 } from "./schema";
 
@@ -361,23 +369,23 @@ export async function fetchAllSources(): Promise<FetchBundle> {
     chains: validateResult(chains, chainsSchema, "chains"),
     historicalChainTvl: validateResult(historicalChainTvl, historicalChainTvlSchema, "historicalChainTvl"),
     stablecoins: validateResult(stablecoins, stablecoinsSchema, "stablecoins"),
-    dexs,
-    suiPrice,
-    suiPct1d,
-    suiPct7d,
-    wormhole7d,
-    wormhole30d,
-    bridgeAggregators,
+    dexs: validateResult(dexs, llamaOverviewSchema, "dexs"),
+    suiPrice: validateResult(suiPrice, suiPriceSchema, "sui price"),
+    suiPct1d: validateResult(suiPct1d, suiPctSchema, "sui 1d change"),
+    suiPct7d: validateResult(suiPct7d, suiPctSchema, "sui 7d change"),
+    wormhole7d: validateResult(wormhole7d, wormholeSchema, "wormhole 7d"),
+    wormhole30d: validateResult(wormhole30d, wormholeSchema, "wormhole 30d"),
+    bridgeAggregators: validateResult(bridgeAggregators, llamaOverviewSchema, "bridge aggregators"),
     protocols,
-    fees,
-    revenue,
+    fees: validateResult(fees, llamaOverviewSchema, "fees"),
+    revenue: validateResult(revenue, llamaOverviewSchema, "revenue"),
     yields: validateResult(yields, yieldsSchema, "yields"),
-    merklOpportunities: validateResult(merklOpportunities, merklListSchema, "merkl opportunities"),
-    merklCampaigns: validateResult(merklCampaigns, merklListSchema, "merkl campaigns"),
+    merklOpportunities: validateResult(merklOpportunities, merklOpportunitiesSchema, "merkl opportunities"),
+    merklCampaigns: validateResult(merklCampaigns, merklCampaignsSchema, "merkl campaigns"),
     naviPools: validateResult(naviPools, naviPoolsSchema, "navi pools"),
     naviStats: validateResult(naviStats, naviStatsSchema, "navi stats"),
-    graphqlUsers,
-    graphqlPools,
+    graphqlUsers: validateResult(graphqlUsers, graphqlUsersSchema, "graphql users"),
+    graphqlPools: validateResult(graphqlPools, graphqlPoolsSchema, "graphql pools"),
     onchainPools,
     voloVaults: validateResult(voloVaults, voloVaultsSchema, "volo vaults"),
     coinPrices: await wrap(
@@ -402,19 +410,22 @@ export async function fetchAllSources(): Promise<FetchBundle> {
           };
         }
         const prices = await fetchCoinPricesUsd(requested);
-        const priced = requested.filter((coin) => typeof prices[coin] === "number");
-        if (!priced.length) {
+        const checked = validateOrFail(coinPricesSchema, prices, "coin prices");
+        if (!checked.ok) {
           return {
             ok: false as const,
-            error: "Coin price lookup returned no prices",
+            error: checked.error,
             latencyMs: 0,
             status: 200,
           };
         }
-        if (priced.length < requested.length) {
+        const priced = requested.filter(
+          (coin) => typeof prices[coin] === "number" || typeof prices[coin.replace(/^0x/, "")] === "number",
+        );
+        if (!priced.length) {
           return {
-            ok: true as const,
-            data: prices,
+            ok: false as const,
+            error: "Coin price lookup returned no prices",
             latencyMs: 0,
             status: 200,
           };

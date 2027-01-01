@@ -52,7 +52,8 @@ function overviewValue(
   field: "total24h" | "total7d" | "total30d",
 ): number | null {
   if (!overview.ok) return null;
-  const hit = overview.data.protocols?.find((p) => p.slug === slug);
+  if (!overview.data || !Array.isArray(overview.data.protocols)) return null;
+  const hit = overview.data.protocols.find((p) => p.slug === slug);
   const v = hit?.[field];
   return typeof v === "number" ? v : null;
 }
@@ -215,13 +216,13 @@ export function buildDashboardPayload(
   }
 
   const price = bundle.suiPrice.ok
-    ? bundle.suiPrice.data.coins["coingecko:sui"]?.price ?? null
+    ? bundle.suiPrice.data?.coins?.["coingecko:sui"]?.price ?? null
     : null;
   const pct1d = bundle.suiPct1d.ok
-    ? bundle.suiPct1d.data.coins["coingecko:sui"] ?? null
+    ? bundle.suiPct1d.data?.coins?.["coingecko:sui"] ?? null
     : null;
   const pct7d = bundle.suiPct7d.ok
-    ? bundle.suiPct7d.data.coins["coingecko:sui"] ?? null
+    ? bundle.suiPct7d.data?.coins?.["coingecko:sui"] ?? null
     : null;
 
   const macroLatency = Math.max(
@@ -398,8 +399,18 @@ export function buildDashboardPayload(
           : typeof camp.dailyRewards === "number"
             ? camp.dailyRewards
             : breakdown?.value ?? null;
-      const endIso = new Date(camp.endTimestamp * 1000).toISOString();
-      const startIso = new Date(camp.startTimestamp * 1000).toISOString();
+      if (!Number.isFinite(camp.endTimestamp) || !Number.isFinite(camp.startTimestamp) || !camp.campaignId) {
+        warningsSubs.push("Skipped a Merkl campaign with a missing id or timestamp");
+        continue;
+      }
+      const endDate = new Date(camp.endTimestamp * 1000);
+      const startDate = new Date(camp.startTimestamp * 1000);
+      if (Number.isNaN(endDate.getTime()) || Number.isNaN(startDate.getTime())) {
+        warningsSubs.push("Skipped a Merkl campaign with an invalid timestamp");
+        continue;
+      }
+      const endIso = endDate.toISOString();
+      const startIso = startDate.toISOString();
       const daysLeft = Math.floor((camp.endTimestamp * 1000 - Date.now()) / 86400000);
       const remainingSui =
         dailySui !== null && daysLeft > 0 ? dailySui * daysLeft : daysLeft <= 0 ? 0 : null;
@@ -1231,7 +1242,15 @@ export function buildDashboardPayload(
         { method: "Share of 4-protocol borrow total" },
       );
     }
-    if (row.revenue_30d_usd.value !== null && revSum > 0) {
+    const missingRevenue = protocolRows.some((r) => r.revenue_30d_usd.value === null);
+    if (missingRevenue) {
+      row.revenue_share_pct = unavailable(
+        "pct",
+        "derived",
+        "Revenue share unavailable because one or more protocol revenues are missing",
+        fetchedAt,
+      );
+    } else if (row.revenue_30d_usd.value !== null && revSum > 0) {
       row.revenue_share_pct = metric(
         (row.revenue_30d_usd.value / revSum) * 100,
         "pct",
@@ -1425,7 +1444,20 @@ export function buildDashboardPayload(
       ENDPOINTS.naviStats,
       ENDPOINTS.voloVaults,
     ], ["pools", "stats", "borrow APY", "active users", "Volo vault TVL"]),
-    health("defillama", "DefiLlama", [bundle.chains, bundle.yields, bundle.fees, bundle.revenue], 3600, [
+    health("defillama", "DefiLlama", [
+      bundle.chains,
+      bundle.historicalChainTvl,
+      bundle.stablecoins,
+      bundle.dexs,
+      bundle.suiPrice,
+      bundle.suiPct1d,
+      bundle.suiPct7d,
+      bundle.yields,
+      bundle.fees,
+      bundle.revenue,
+      bundle.bridgeAggregators,
+      ...Object.values(bundle.protocols),
+    ], 3600, [
       ENDPOINTS.chains,
       ENDPOINTS.yields,
       ENDPOINTS.fees,
@@ -1582,6 +1614,17 @@ function coverageProvenance(coverage: ScanCoverage, fetchedAt: string | null): P
   return "unavailable";
 }
 
+function retainStaleProvenance<T extends { provenance: Provenance }>(
+  previous: T | undefined,
+  next: T,
+  freezeStale = false,
+): T {
+  if ((freezeStale || previous?.provenance === "stale") && next.provenance !== "unavailable") {
+    return { ...next, provenance: "stale" };
+  }
+  return next;
+}
+
 function coverageBadge(coverage: ScanCoverage): string {
   if (coverage === "complete") return "On-chain";
   if (coverage === "partial") return "Partial";
@@ -1598,6 +1641,7 @@ function scanningReason(snapshot: UserIndexSnapshot): string {
 
 export function applyUserIndex(payload: DashboardPayload): DashboardPayload {
   const snapshot = getUserIndexSnapshot();
+  const freezeStale = (payload.sections.users.warnings ?? []).some((warning) => warning.startsWith("Stale:"));
   const users = payload.sections.users.data;
   if (users) {
     users.onchain_index = {
@@ -1613,27 +1657,35 @@ export function applyUserIndex(payload: DashboardPayload): DashboardPayload {
     };
     const fluid = snapshot.protocols.fluid;
     const current = snapshot.protocols.current;
-    if (users.fluid_users?.provenance !== "stale") users.fluid_users = metric(
-      fluid.unique_users,
-      "count",
-      coverageProvenance(fluid.coverage, fluid.fetched_at),
-      "sui_rpc",
-      fluid.fetched_at,
-      {
-        method: fluid.method || undefined,
-        reason: fluid.reason ?? scanningReason(snapshot),
-      },
+    users.fluid_users = retainStaleProvenance(
+      users.fluid_users,
+      metric(
+        fluid.unique_users,
+        "count",
+        coverageProvenance(fluid.coverage, fluid.fetched_at),
+        "sui_rpc",
+        fluid.fetched_at,
+        {
+          method: fluid.method || undefined,
+          reason: fluid.reason ?? scanningReason(snapshot),
+        },
+      ),
+      freezeStale,
     );
-    if (users.current_users?.provenance !== "stale") users.current_users = metric(
-      current.unique_users,
-      "count",
-      coverageProvenance(current.coverage, current.fetched_at),
-      "sui_rpc",
-      current.fetched_at,
-      {
-        method: current.method || undefined,
-        reason: current.reason ?? scanningReason(snapshot),
-      },
+    users.current_users = retainStaleProvenance(
+      users.current_users,
+      metric(
+        current.unique_users,
+        "count",
+        coverageProvenance(current.coverage, current.fetched_at),
+        "sui_rpc",
+        current.fetched_at,
+        {
+          method: current.method || undefined,
+          reason: current.reason ?? scanningReason(snapshot),
+        },
+      ),
+      freezeStale,
     );
   }
 
@@ -1646,7 +1698,7 @@ export function applyUserIndex(payload: DashboardPayload): DashboardPayload {
       const coverage = agg.coverage === "unavailable" && (snapshot.status === "scanning" || snapshot.status === "idle")
         ? "scanning"
         : agg.coverage;
-      row.users = {
+      row.users = retainStaleProvenance(row.users, {
         value: agg.unique_users,
         kind: agg.unique_users === null ? null : "unique",
         provenance: coverageProvenance(coverage === "scanning" ? "unavailable" : coverage, agg.fetched_at),
@@ -1658,7 +1710,7 @@ export function applyUserIndex(payload: DashboardPayload): DashboardPayload {
             ? "Unique vault position owners (Partial)"
             : "Unique wallets (on-chain)",
         badge: coverageBadge(coverage),
-      };
+      }, freezeStale);
     }
   }
 
@@ -1690,7 +1742,7 @@ export function applyUserIndex(payload: DashboardPayload): DashboardPayload {
         continue;
       }
       const supplierCoverage = hit.supplier_coverage;
-      pool.users = {
+      pool.users = retainStaleProvenance(pool.users, {
         value: hit.suppliers,
         kind: hit.suppliers === null ? null : "unique",
         provenance: coverageProvenance(supplierCoverage, snapshot.protocols[protocol].fetched_at),
@@ -1710,7 +1762,7 @@ export function applyUserIndex(payload: DashboardPayload): DashboardPayload {
           supplierCoverage === "unavailable" && hit.borrower_coverage === "complete"
             ? "Partial"
             : coverageBadge(supplierCoverage === "unavailable" ? hit.borrower_coverage : supplierCoverage),
-      };
+      }, freezeStale);
     }
   }
 
