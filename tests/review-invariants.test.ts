@@ -328,11 +328,11 @@ describe("R1/R2 price persistence and per-coin stale marking", () => {
     expect(pool(first, POOL_A).supplied_usd).toMatchObject({ value: 10, provenance: "live" });
     expect(pool(first, POOL_B).supplied_usd).toMatchObject({ value: 500, provenance: "live" });
     expect((await loadSourceLastGood("coinPrices"))?.data).toEqual({
-      [COIN_A.toLowerCase()]: 1,
-      [COIN_B.toLowerCase()]: 1,
-      "0x2::sui::sui": 1,
-      "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::usdc": 1,
-      "0x44f838219cf67b058f3b37907b655f226153c18e33dfcd0da559a844fea9b1c1::usdsui::usdsui": 1,
+      "0x0000000000000000000000000000000000000000000000000000000000000aaa::usdc::USDC": 1,
+      "0x0000000000000000000000000000000000000000000000000000000000000bbb::coin::COIN": 1,
+      "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI": 1,
+      "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC": 1,
+      "0x44f838219cf67b058f3b37907b655f226153c18e33dfcd0da559a844fea9b1c1::usdsui::USDSUI": 1,
     });
 
     // Refresh 2: the price API only returns coin A, at a new price.
@@ -348,7 +348,7 @@ describe("R1/R2 price persistence and per-coin stale marking", () => {
     expect(second.meta.served_from_last_good).toBe(true);
     // Fresh coin A was saved even though the response was partial.
     resetLastGoodMemory();
-    expect((await loadSourceLastGood("coinPrices"))?.data).toEqual({ [COIN_A.toLowerCase()]: 1.1, [COIN_B.toLowerCase()]: 1, "0x2::sui::sui": 1, "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::usdc": 1, "0x44f838219cf67b058f3b37907b655f226153c18e33dfcd0da559a844fea9b1c1::usdsui::usdsui": 1 });
+    expect((await loadSourceLastGood("coinPrices"))?.data).toEqual({ "0x0000000000000000000000000000000000000000000000000000000000000aaa::usdc::USDC": 1.1, "0x0000000000000000000000000000000000000000000000000000000000000bbb::coin::COIN": 1, "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI": 1, "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC": 1, "0x44f838219cf67b058f3b37907b655f226153c18e33dfcd0da559a844fea9b1c1::usdsui::USDSUI": 1 });
 
     // Refresh 3: the price API fails outright. Both rows keep their last-good USD, marked stale.
     resetDashboardMemory();
@@ -360,7 +360,7 @@ describe("R1/R2 price persistence and per-coin stale marking", () => {
     expect(pool(third, POOL_A).supplied_usd.value).toBeCloseTo(11);
     expect(pool(third, POOL_B).supplied_usd).toMatchObject({ value: 500, provenance: "stale" });
     expect(pool(third, "navi-10").supplied_usd.provenance).toBe("live");
-    expect((await loadSourceLastGood("coinPrices"))?.data).toEqual({ [COIN_A.toLowerCase()]: 1.1, [COIN_B.toLowerCase()]: 1, "0x2::sui::sui": 1, "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::usdc": 1, "0x44f838219cf67b058f3b37907b655f226153c18e33dfcd0da559a844fea9b1c1::usdsui::usdsui": 1 });
+    expect((await loadSourceLastGood("coinPrices"))?.data).toEqual({ "0x0000000000000000000000000000000000000000000000000000000000000aaa::usdc::USDC": 1.1, "0x0000000000000000000000000000000000000000000000000000000000000bbb::coin::COIN": 1, "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI": 1, "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC": 1, "0x44f838219cf67b058f3b37907b655f226153c18e33dfcd0da559a844fea9b1c1::usdsui::USDSUI": 1 });
   }, 20000);
 
   it("a retained price for a coin no pool uses does not mark the dashboard stale", async () => {
@@ -380,9 +380,9 @@ describe("R1/R2 price persistence and per-coin stale marking", () => {
     expect((await loadSourceLastGood("coinPrices"))?.data).toMatchObject({
       [COIN_A]: 1,
       [COIN_B]: 1,
-      "0x2::sui::sui": 1,
-      "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::usdc": 1,
-      "0x44f838219cf67b058f3b37907b655f226153c18e33dfcd0da559a844fea9b1c1::usdsui::usdsui": 1,
+      "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI": 1,
+      "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC": 1,
+      "0x44f838219cf67b058f3b37907b655f226153c18e33dfcd0da559a844fea9b1c1::usdsui::USDSUI": 1,
       "0xdead::old::OLD": 9,
     });
   });

@@ -53,8 +53,8 @@ export const HISTORICAL_CHAIN_TVL_30D_MIN_COVERAGE_DAYS = 30;
 export const STABLECOIN_30D_MIN_COVERAGE_DAYS = 30;
 export const PROTOCOL_CHAIN_TVL_7D_MIN_COVERAGE_DAYS = 7;
 
-export const SUI_COIN_TYPE = "0x2::sui::sui";
-export const USDC_COIN_TYPE = "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::usdc";
+export const SUI_COIN_TYPE = "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI";
+export const USDC_COIN_TYPE = "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC";
 
 const REQUIRED_PROTOCOL_SLUGS = ["navi-lending", "suilend", "fluid-lending", "current-lending"] as const;
 const REQUIRED_ONCHAIN_PROTOCOLS = ["suilend", "current", "fluid"] as const;
@@ -62,7 +62,7 @@ const REQUIRED_YIELD_PROJECTS = ["suilend", "fluid-lending", "current"] as const
 const LENDING_PROTOCOL_SLUGS = new Set(["navi-lending", "suilend", "fluid-lending", "current-lending"]);
 /** Static core NAVI pools. Membership never follows whatever the last healthy run happened to contain. */
 export const CORE_NAVI_REQUIRED_SYMBOLS = ["USDC", "USDSUI", "SUI"] as const;
-export const USDSUI_COIN_TYPE = "0x44f838219cf67b058f3b37907b655f226153c18e33dfcd0da559a844fea9b1c1::usdsui::usdsui";
+export const USDSUI_COIN_TYPE = "0x44f838219cf67b058f3b37907b655f226153c18e33dfcd0da559a844fea9b1c1::usdsui::USDSUI";
 export const REQUIRED_PRICE_COINS = [SUI_COIN_TYPE, USDC_COIN_TYPE, USDSUI_COIN_TYPE] as const;
 /** Live token supplies captured for per-token bounds. A value at or above 1000x live fails. */
 export const LIVE_TOKEN_SUPPLY: Record<string, number> = {
@@ -105,11 +105,11 @@ function resultFor(bundle: FetchBundle, key: string): FetchResult<unknown> | und
 function isSuiPriceKey(key: string): boolean {
   const lowered = key.trim().toLowerCase();
   if (lowered === "sui" || lowered === "coingecko:sui" || lowered === "sui:sui") return true;
-  return (normalizeCoinType(key) ?? key).toLowerCase() === SUI_COIN_TYPE;
+  return (normalizeCoinType(key) ?? key) === SUI_COIN_TYPE;
 }
 
 function isUsdcPriceKey(key: string): boolean {
-  return (normalizeCoinType(key) ?? key).toLowerCase() === USDC_COIN_TYPE;
+  return (normalizeCoinType(key) ?? key) === USDC_COIN_TYPE;
 }
 
 function historyValue(row: unknown, valueKind: "usd"): { date: number; value: number } | null {
@@ -246,7 +246,7 @@ function poolCoinTypes(bundle: FetchBundle | undefined): string[] {
   if (bundle.naviPools.ok) {
     for (const pool of bundle.naviPools.data.data ?? []) {
       const coin = normalizeCoinType((pool as { token?: { coinType?: string }; coinType?: string }).token?.coinType ?? (pool as { coinType?: string }).coinType);
-      if (coin) coins.add(coin.toLowerCase());
+      if (coin) coins.add(coin);
     }
   }
   const h2hCoins = new Set<string>();
@@ -255,13 +255,13 @@ function poolCoinTypes(bundle: FetchBundle | undefined): string[] {
       if (row.chain !== "Sui") continue;
       if (!(REQUIRED_YIELD_PROJECTS as readonly string[]).includes(row.project)) continue;
       const coin = normalizeCoinType(row.underlyingTokens?.[0] ?? null);
-      if (coin) h2hCoins.add(coin.toLowerCase());
+      if (coin) h2hCoins.add(coin);
     }
   }
   if (bundle.onchainPools.ok) {
     for (const pool of bundle.onchainPools.data.pools ?? []) {
       const coin = normalizeCoinType(pool.coin_type);
-      if (coin && (h2hCoins.size === 0 || h2hCoins.has(coin.toLowerCase()))) coins.add(coin.toLowerCase());
+      if (coin && (h2hCoins.size === 0 || h2hCoins.has(coin))) coins.add(coin);
     }
   }
   return [...coins];
@@ -278,7 +278,7 @@ function coinPricesComplete(data: unknown): boolean {
   for (const [key, raw] of entries) {
     const price = parseField(raw, "price");
     if (price === null) return false;
-    const canonical = (normalizeCoinType(key) ?? key).toLowerCase();
+    const canonical = normalizeCoinType(key) ?? key;
     const previous = byCanonical.get(canonical);
     if (previous !== undefined && Math.abs(previous - price) / Math.max(previous, price) > PRICE_ALIAS_TOLERANCE) return false;
     byCanonical.set(canonical, price);
@@ -321,7 +321,7 @@ export function presentRequiredMembers(key: string, data: unknown): string[] {
   if (key === "coinPrices") {
     if (!data || typeof data !== "object") return [];
     const keys = Object.keys(data as Record<string, unknown>);
-    return required.filter((coin) => keys.some((alias) => (normalizeCoinType(alias) ?? alias).toLowerCase() === coin || (coin === SUI_COIN_TYPE && isSuiPriceKey(alias)) || (coin === USDC_COIN_TYPE && isUsdcPriceKey(alias))));
+    return required.filter((coin) => keys.some((alias) => (normalizeCoinType(alias) ?? alias) === coin || (coin === SUI_COIN_TYPE && isSuiPriceKey(alias)) || (coin === USDC_COIN_TYPE && isUsdcPriceKey(alias))));
   }
   if (key === "chains" && Array.isArray(data)) {
     return data.some((row) => row && typeof row === "object" && (row as { name?: unknown }).name === "Sui") ? ["Sui"] : [];

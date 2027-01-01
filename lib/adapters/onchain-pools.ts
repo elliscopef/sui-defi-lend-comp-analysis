@@ -1,4 +1,5 @@
 import { graphqlQuery } from "../user-index/graphql";
+import { fetchWithReplay } from "../http-replay";
 import { normalizeCoinType, normalizeSymbol, poolKeyForSymbol, symbolFromCoinType } from "../user-index/symbols";
 import {
   currentDebtNative,
@@ -276,7 +277,7 @@ export async function fetchCoinPricesUsd(
   if (!unique.length) return {};
   const keys = unique.map((c) => `sui:${c.startsWith("0x") ? c : `0x${c}`}`).join(",");
   const url = `https://coins.llama.fi/prices/current/${keys}`;
-  const res = await fetch(url, {
+  const res = await fetchWithReplay(url, {
     headers: { Accept: "application/json", "User-Agent": "NAVI-Intel/1.0 (private executive dashboard)" },
     cache: "no-store",
     signal: AbortSignal.timeout(8000),

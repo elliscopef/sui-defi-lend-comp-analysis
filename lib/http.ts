@@ -1,3 +1,5 @@
+import { fetchWithReplay } from "./http-replay";
+
 export interface FetchOk<T> {
   ok: true;
   data: T;
@@ -27,7 +29,7 @@ export async function fetchJson<T>(
 ): Promise<FetchResult<T>> {
   const started = Date.now();
   try {
-    const res = await fetch(url, {
+    const res = await fetchWithReplay(url, {
       ...init,
       headers: { ...DEFAULT_HEADERS, ...(init?.headers ?? {}) },
       cache: "no-store",

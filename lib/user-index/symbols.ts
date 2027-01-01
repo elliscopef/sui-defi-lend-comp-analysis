@@ -11,16 +11,28 @@ const SYMBOL_ALIASES: Record<string, string> = {
   WETH: "ETH",
 };
 
-function splitOuterCoinType(value: string): { addr: string; module: string; name: string } | null {
-  const first = value.indexOf("::");
-  if (first < 0) return null;
-  const second = value.indexOf("::", first + 2);
-  if (second < 0) return null;
-  const addr = value.slice(0, first);
-  const moduleName = value.slice(first + 2, second);
-  const name = value.slice(second + 2);
-  if (!addr || !moduleName || !name) return null;
-  return { addr, module: moduleName, name };
+function splitTopLevel(value: string, separator: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let current = "";
+  for (const char of value) {
+    if (char === "<") depth += 1;
+    if (char === ">") depth -= 1;
+    if (char === separator && depth === 0) {
+      parts.push(current);
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  parts.push(current);
+  return parts;
+}
+
+function padAddress(addr: string): string | null {
+  const hex = addr.replace(/^0x/i, "");
+  if (!/^[0-9a-fA-F]+$/.test(hex) || hex.length > 64) return null;
+  return `0x${hex.toLowerCase().padStart(64, "0")}`;
 }
 
 function normalizeTypeParams(name: string): string {
@@ -28,37 +40,32 @@ function normalizeTypeParams(name: string): string {
   if (start < 0 || !name.endsWith(">")) return name;
   const outer = name.slice(0, start);
   const inner = name.slice(start + 1, -1);
-  const parts: string[] = [];
-  let depth = 0;
-  let current = "";
-  for (const char of inner) {
-    if (char === "<") depth += 1;
-    if (char === ">") depth -= 1;
-    if (char === "," && depth === 0) {
-      parts.push(current.trim());
-      current = "";
-      continue;
-    }
-    current += char;
-  }
-  if (current.trim()) parts.push(current.trim());
-  const normalized = parts.map((part) => normalizeCoinType(part) ?? part);
-  return `${outer}<${normalized.join(", ")}>`;
+  const parts = splitTopLevel(inner, ",").map((part) => part.trim()).filter(Boolean);
+  return `${outer}<${parts.map((part) => normalizeCoinType(part) ?? part).join(", ")}>`;
 }
 
-/** Canonical coin type. Only the outer address::module::name is split; generic parameters stay intact. */
+/**
+ * Canonical coin type. Only the address is normalized: padded to 64 hex and lowercased.
+ * Move module and type identifiers stay case-sensitive. Generics and primitives get no 0x prefix.
+ */
 export function normalizeCoinType(raw: string | null | undefined): string | null {
   if (!raw) return null;
-  let value = raw.trim();
+  const value = raw.trim();
   if (!value) return null;
-  if (value.startsWith("0x") || value.startsWith("0X")) value = value.slice(2);
-  const parts = splitOuterCoinType(value);
-  if (!parts) return value.toLowerCase();
-  const addr = parts.addr.replace(/^0+/, "") || "0";
-  const name = parts.name;
-  const genericAt = name.indexOf("<");
-  const normalizedName = genericAt < 0 ? name.toLowerCase() : `${name.slice(0, genericAt).toLowerCase()}${normalizeTypeParams(name).slice(genericAt)}`;
-  return `0x${addr.toLowerCase()}::${parts.module.toLowerCase()}::${normalizedName}`;
+  const marker = value.indexOf("::");
+  if (marker < 0) {
+    if (value.includes("<")) return normalizeTypeParams(value);
+    return value;
+  }
+  const addr = padAddress(value.slice(0, marker));
+  if (!addr) return value;
+  const rest = value.slice(marker + 2);
+  const moduleEnd = rest.indexOf("::");
+  if (moduleEnd < 0) return value;
+  const moduleName = rest.slice(0, moduleEnd);
+  const name = rest.slice(moduleEnd + 2);
+  if (!moduleName || !name || moduleName.includes("::")) return value;
+  return `${addr}::${moduleName}::${normalizeTypeParams(name)}`;
 }
 
 export function priceForCoin(prices: Record<string, unknown> | null | undefined, coinType: string | null | undefined): number | null {
@@ -74,7 +81,8 @@ export function priceForCoin(prices: Record<string, unknown> | null | undefined,
 
 export function symbolFromCoinType(coinType: string): string {
   const parts = coinType.split("::");
-  return (parts[parts.length - 1] ?? coinType).toUpperCase();
+  const name = parts[parts.length - 1] ?? coinType;
+  return name.replace(/<.*>$/, "").toUpperCase();
 }
 
 export function normalizeSymbol(symbol: string | null | undefined): string | null {

@@ -1,4 +1,5 @@
 import { ENDPOINTS } from "../endpoints";
+import { fetchWithReplay } from "../http-replay";
 
 const PAGE_SIZE = 50;
 const REQUEST_TIMEOUT_MS = 25_000;
@@ -54,7 +55,7 @@ export async function graphqlQuery<T>(
       break;
     }
     try {
-      const res = await fetch(ENDPOINTS.suiGraphql, {
+      const res = await fetchWithReplay(ENDPOINTS.suiGraphql, {
         method: "POST",
         headers: {
           Accept: "application/json",

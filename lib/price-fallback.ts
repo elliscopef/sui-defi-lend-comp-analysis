@@ -1,3 +1,5 @@
+import { normalizeCoinType } from "./user-index/symbols";
+
 export interface PriceMergeResult {
   prices: Record<string, number>;
   staleCoins: string[];
@@ -7,7 +9,7 @@ export interface PriceMergeResult {
 }
 
 function canonicalCoin(coin: string): string {
-  return coin.trim().toLowerCase();
+  return normalizeCoinType(coin) ?? coin.trim();
 }
 
 function numericPrices(input: Record<string, number> | null | undefined): Record<string, number> {

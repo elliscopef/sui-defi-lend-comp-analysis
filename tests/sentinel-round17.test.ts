@@ -79,10 +79,13 @@ describe("SENTINEL round 17 live replay and bounds", () => {
   it("normalizes generic coin types without splitting inner parameters and matches prices exactly", () => {
     const generic = "0x2::coin::Coin<0x41f9f9344cac094454cd574e333c4fdb132d7bcc9379bcd4aab485b2a63942::wbtc::WBTC>";
     expect(normalizeCoinType(generic)).toBe(
-      "0x2::coin::coin<0x41f9f9344cac094454cd574e333c4fdb132d7bcc9379bcd4aab485b2a63942::wbtc::wbtc>",
+      "0x0000000000000000000000000000000000000000000000000000000000000002::coin::Coin<0x0041f9f9344cac094454cd574e333c4fdb132d7bcc9379bcd4aab485b2a63942::wbtc::WBTC>",
     );
+    expect(normalizeCoinType("0x2::sui::SUI")).not.toBe(normalizeCoinType("0x2::sui::sui"));
+    expect(normalizeCoinType("vector<u8>")).toBe("vector<u8>");
     const prices = { "0x2::sui::SUI": 1.2 };
-    expect(priceForCoin(prices, "0x0000000000000000000000000000000000000000000000000000000000000002::sui::sui")).toBe(1.2);
+    expect(priceForCoin(prices, "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI")).toBe(1.2);
+    expect(priceForCoin(prices, "0x2::sui::sui")).toBeNull();
     expect(priceForCoin({ "0x2::sui::sui": 1.2 }, "0x2::other::sui")).toBeNull();
   });
 

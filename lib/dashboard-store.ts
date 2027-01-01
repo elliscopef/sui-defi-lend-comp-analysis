@@ -279,8 +279,8 @@ function finalizeStatus(payload: DashboardPayload, previous: DashboardPayload | 
 
 function coinMatches(poolCoin: string | null | undefined, staleCoins: string[]): boolean {
   if (!poolCoin) return false;
-  const normalized = (normalizeCoinType(poolCoin) ?? poolCoin).toLowerCase();
-  return staleCoins.some((coin) => ((normalizeCoinType(coin) ?? coin).toLowerCase() === normalized));
+  const normalized = normalizeCoinType(poolCoin) ?? poolCoin;
+  return staleCoins.some((coin) => (normalizeCoinType(coin) ?? coin) === normalized);
 }
 
 /** Retained (last-good) coins that price at least one displayed pool row. */
@@ -635,11 +635,11 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
   // When the price source itself failed, stay conservative and keep the coinPrices stale flag.
   // A partial fresh map marks stale only the pools whose coin was missing from that fresh map.
   if (rawFetched.coinPrices.ok) {
-    const freshCanonical = new Set(freshPriceCoins.map((coin) => (normalizeCoinType(coin) ?? coin).toLowerCase()));
+    const freshCanonical = new Set(freshPriceCoins.map((coin) => normalizeCoinType(coin) ?? coin));
     staleCoins = (built.sections.pools.data ?? [])
       .map((row) => row.coin_type)
       .filter((coin): coin is string => Boolean(coin))
-      .filter((coin) => !freshCanonical.has((normalizeCoinType(coin) ?? coin).toLowerCase()));
+      .filter((coin) => !freshCanonical.has(normalizeCoinType(coin) ?? coin));
   }
   staleCoins = usedStaleCoins(built.sections.pools.data, staleCoins);
   if (fetched.coinPrices.ok && !staleCoins.length) {
