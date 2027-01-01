@@ -26,6 +26,7 @@ import {
 } from "./last-good-store";
 import { isPersistablePriceMap, mergeCoinPrices } from "./price-fallback";
 import { normalizeCoinType } from "./user-index/symbols";
+import { readRequiredIdOverrides, REQUIRED_YIELD_POOL_IDS } from "./required-members";
 import { ensureUserIndexStarted } from "./user-index/store";
 import type { DashboardPayload, PoolRow, ProtocolRow } from "./types";
 
@@ -534,8 +535,14 @@ async function dropAbsentPools(
     counts = memoryAbsence;
   }
   const next: Record<string, number> = {};
+  const requiredPoolIds = new Set<string>([...REQUIRED_YIELD_POOL_IDS, "navi-0", "navi-10", "navi-34"]);
   const kept = merged.sections.pools.data.filter((row) => {
     if (freshIds.has(row.pool_id)) return true;
+    // Required pools never age out. Retirement is only via REQUIRED_ID_OVERRIDES.
+    if (requiredPoolIds.has(row.pool_id)) {
+      degraded = true;
+      return true;
+    }
     const count = (counts[row.pool_id] ?? 0) + 1;
     if (count >= POOL_ABSENCE_RUNS) return false;
     next[row.pool_id] = count;
@@ -726,6 +733,16 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
     merged.overallStatus === "ok"
   ) {
     merged.overallStatus = "partial";
+  }
+  const overrides = readRequiredIdOverrides();
+  merged.meta.required_id_overrides = overrides.active;
+  merged.meta.required_id_override_error = overrides.error;
+  if (overrides.error) {
+    merged.sections.pools.warnings = [...(merged.sections.pools.warnings ?? []), overrides.error];
+    merged.sections.pools.status = "degraded";
+    merged.overallStatus = "partial";
+    merged.decision_engine = { ...merged.decision_engine, confidence: "degraded" };
+    registryHealthy = false;
   }
   const coreWarnings = corePoolMissingWarnings(aged);
   if (coreWarnings.length) {

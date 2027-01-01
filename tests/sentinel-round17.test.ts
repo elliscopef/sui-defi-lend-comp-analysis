@@ -67,7 +67,8 @@ describe("SENTINEL round 17 live replay and bounds", () => {
       saved: savedScore(await loadSourceLastGood("decisionSafety")),
     });
     expect(payload.overallStatus).toBe("ok");
-    expect(savedScore(await loadSourceLastGood("decisionSafety"))).not.toBeNull();
+    expect(payload.decision_engine.score).toBe(62.4);
+    expect(savedScore(await loadSourceLastGood("decisionSafety"))).toBe(62.4);
   });
 
   it("accepts documented Wormhole decimal strings and rejects malformed strings", () => {
@@ -225,28 +226,19 @@ describe("SENTINEL round 17 live replay and bounds", () => {
     }
   }, 30_000);
 
-  it("counts the shrunk required set", () => {
+  it("counts the required set exactly", () => {
     const rows = DECISION_SOURCE_REGISTRY.flatMap((key) => staticRequiredMembers(key).map((id) => `${key}:${id}`));
-    console.log("required set", { count: rows.length, rows });
-    expect(rows.length).toBeLessThan(79);
-    expect(rows).toEqual(expect.arrayContaining(["naviPools:USDC", "naviPools:USDSUI", "naviPools:SUI", "yields:suilend"]));
+    expect(rows).toHaveLength(79);
+    expect(rows).toContain("yields:f57bcee2-9eac-565b-a9a9-88c15e040196");
+    expect(rows).toContain("onchainPools:suilend:SSUI");
+    expect(rows).not.toContain("yields:suilend");
   });
 
-  it("REQUIRED_ID_OVERRIDES retires a required id without a code change", () => {
+  it("REQUIRED_ID_OVERRIDES cannot retire a core NAVI pool", () => {
     const previous = process.env.REQUIRED_ID_OVERRIDES;
-    process.env.REQUIRED_ID_OVERRIDES = JSON.stringify({ "naviPools:SUI": null });
+    process.env.REQUIRED_ID_OVERRIDES = JSON.stringify({ "naviPools:SUI": "retired" });
     try {
-      expect(staticRequiredMembers("naviPools")).toEqual(["USDC", "USDSUI"]);
-      const bundle = liveBundle();
-      if (bundle.naviPools.ok) {
-        bundle.naviPools = {
-          ok: true,
-          data: { data: bundle.naviPools.data.data.filter((row) => String(row.token?.symbol ?? "").toUpperCase() !== "SUI") },
-          latencyMs: 1,
-          status: 200,
-        };
-      }
-      expect(sourceIsIncomplete("naviPools", bundle.naviPools, { bundle })).toBe(false);
+      expect(staticRequiredMembers("naviPools")).toEqual(["USDC", "USDSUI", "SUI"]);
     } finally {
       if (previous === undefined) delete process.env.REQUIRED_ID_OVERRIDES;
       else process.env.REQUIRED_ID_OVERRIDES = previous;

@@ -26,6 +26,16 @@ export function dedupeKeyed<T>(
   return { ok: true, rows: out };
 }
 
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (!value || typeof value !== "object") return value;
+  const record = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(record).sort()) out[key] = canonical(record[key]);
+  return out;
+}
+
+/** Key order does not change the fingerprint. */
 export function stableFingerprint(value: unknown): string {
-  return JSON.stringify(value);
+  return JSON.stringify(canonical(value));
 }

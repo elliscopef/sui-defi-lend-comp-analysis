@@ -5,6 +5,8 @@ export interface FetchOk<T> {
   data: T;
   latencyMs: number;
   status: number;
+  droppedCount?: number;
+  droppedRequired?: string[];
 }
 
 export interface FetchFail {

@@ -1602,10 +1602,20 @@ function MethodologyView({ payload }: { payload: DashboardPayload }) {
       <section className="card text-[14px] leading-6">
         <div className="micro mb-3">Required ids and owner overrides</div>
         <p>
-          The required set is the required protocols, the core NAVI pools USDC, USDSUI, and SUI, and the required coins
-          SUI, USDC, and USDSUI. Other rows are optional but must still be well formed. To retire or replace a required
-          id without a code change, set REQUIRED_ID_OVERRIDES to a JSON object such as
-          {"{\"naviPools:SUI\":null}"}. A null value retires that id. Core-pool delisting is not automatic.
+          The required set includes the required protocols, the core NAVI pools USDC, USDSUI, and SUI, the major
+          competitor yield pool ids and on-chain reserve ids, the required coins SUI, USDC, and USDSUI, and the
+          configured Volo vault ids. A required id stays required until an owner override retires it. Core NAVI pools
+          cannot be retired by override. Set REQUIRED_ID_OVERRIDES to a JSON object whose values are the literal
+          &quot;retired&quot;, or null with a reason string. Malformed JSON is shown here and is never ignored.
+        </p>
+        <p className="mt-3">
+          Active overrides:{" "}
+          {(payload.meta.required_id_overrides ?? []).length === 0
+            ? "none"
+            : (payload.meta.required_id_overrides ?? []).map((row) => `${row.id} (${row.reason})`).join(", ")}
+        </p>
+        <p className="mt-3">
+          Override error: {payload.meta.required_id_override_error ?? "none"}
         </p>
       </section>
 

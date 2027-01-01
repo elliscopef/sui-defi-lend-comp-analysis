@@ -13,6 +13,7 @@ import {
 import { beginRefreshProgress, finishRefreshProgress, tickRefreshProgress } from "./refresh-progress";
 import { priceForCoin } from "./user-index/symbols";
 import { parseWormholeDecimal } from "./finite";
+import { REQUIRED_YIELD_POOL_IDS } from "./required-members";
 import {
   bridgeAggregatorsSchema,
   dexsSchema,
@@ -228,16 +229,21 @@ export function validateSuiRows<T extends { name?: string; tvl?: number }>(
     return { ok: false, error: `${label} malformed: expected an array`, latencyMs: result.latencyMs, status: result.status };
   }
   const kept: T[] = [];
+  let droppedCount = 0;
+  const droppedRequired: string[] = [];
   for (const row of result.data) {
     if (!row || typeof row !== "object" || !valid(row)) {
-      if (row && typeof row === "object" && isSui(row)) {
-        return { ok: false, error: `${label} malformed: invalid Sui row`, latencyMs: result.latencyMs, status: result.status };
-      }
+      droppedCount += 1;
+      if (row && typeof row === "object" && isSui(row)) droppedRequired.push(`${label}:Sui`);
       continue;
     }
     kept.push(row);
   }
-  return { ok: true, data: kept, latencyMs: result.latencyMs, status: result.status };
+  if (droppedCount) console.info(`${label} dropped ${droppedCount} rows`);
+  if (droppedRequired.length) {
+    return { ok: false, error: `${label} malformed: invalid Sui row`, latencyMs: result.latencyMs, status: result.status };
+  }
+  return { ok: true, data: kept, latencyMs: result.latencyMs, status: result.status, droppedCount, droppedRequired };
 }
 
 export function validateYieldRows(
@@ -249,6 +255,9 @@ export function validateYieldRows(
     return { ok: false, error: "yields malformed: expected data array", latencyMs: result.latencyMs, status: result.status };
   }
   const kept: YieldPool[] = [];
+  let droppedCount = 0;
+  const droppedRequired: string[] = [];
+  const requiredPools = new Set<string>(REQUIRED_YIELD_POOL_IDS);
   for (const row of rows) {
     const valid =
       row &&
@@ -257,14 +266,32 @@ export function validateYieldRows(
       typeof row.symbol === "string" &&
       typeof row.chain === "string";
     if (!valid) {
-      if (row?.chain === "Sui") {
+      droppedCount += 1;
+      if (row && typeof row.pool === "string" && requiredPools.has(row.pool)) droppedRequired.push(`yields:${row.pool}`);
+      else if (row?.chain === "Sui") {
         return { ok: false, error: "yields malformed: invalid Sui row", latencyMs: result.latencyMs, status: result.status };
       }
       continue;
     }
+    if (row.chain !== "Sui") {
+      droppedCount += 1;
+      if (requiredPools.has(row.pool)) droppedRequired.push(`yields:${row.pool}`);
+      continue;
+    }
     kept.push(row);
   }
-  return { ok: true, data: { data: kept }, latencyMs: result.latencyMs, status: result.status };
+  if (droppedCount) console.info(`yields dropped ${droppedCount} rows`);
+  if (droppedRequired.length) {
+    return {
+      ok: true,
+      data: { data: kept },
+      latencyMs: result.latencyMs,
+      status: result.status,
+      droppedCount,
+      droppedRequired,
+    };
+  }
+  return { ok: true, data: { data: kept }, latencyMs: result.latencyMs, status: result.status, droppedCount, droppedRequired };
 }
 
 export function coerceWormholeVolumes<T>(result: FetchResult<T>, label: string): FetchResult<T> {
@@ -286,6 +313,41 @@ export function coerceWormholeVolumes<T>(result: FetchResult<T>, label: string):
     }
   }
   return result;
+}
+
+export function countOverviewDrops<T extends { protocols?: Array<{ slug?: unknown }> }>(
+  result: FetchResult<T>,
+  label: string,
+  requiredSlugs: readonly string[],
+): FetchResult<T> {
+  if (!result.ok) return result;
+  const rows = result.data?.protocols;
+  if (!Array.isArray(rows)) return result;
+  const kept = [];
+  let droppedCount = 0;
+  const droppedRequired: string[] = [];
+  for (const row of rows) {
+    if (!row || typeof row.slug !== "string" || !row.slug) {
+      droppedCount += 1;
+      continue;
+    }
+    kept.push(row);
+  }
+  if (droppedCount) console.info(`${label} dropped ${droppedCount} rows with no slug`);
+  const present = new Set(kept.map((row) => String(row.slug)));
+  for (const slug of requiredSlugs) {
+    if (!present.has(slug) && rows.some((row) => row && (row as { slug?: unknown }).slug === slug)) {
+      droppedRequired.push(`${label}:${slug}`);
+    }
+  }
+  return {
+    ok: true,
+    data: { ...result.data, protocols: kept },
+    latencyMs: result.latencyMs,
+    status: result.status,
+    droppedCount,
+    droppedRequired,
+  };
 }
 
 export function validateResult<T>(
@@ -453,8 +515,8 @@ export async function fetchAllSources(): Promise<FetchBundle> {
     wormhole30d: coerceWormholeVolumes(validateResult(wormhole30d, wormholeSchema, "wormhole 30d"), "wormhole 30d"),
     bridgeAggregators: validateResult(bridgeAggregators, bridgeAggregatorsSchema, "bridge aggregators"),
     protocols,
-    fees: validateResult(fees, feesSchema, "fees"),
-    revenue: validateResult(revenue, revenueSchema, "revenue"),
+    fees: countOverviewDrops(validateResult(fees, feesSchema, "fees"), "fees", ["navi-lending", "suilend", "fluid-lending", "current-lending"]),
+    revenue: countOverviewDrops(validateResult(revenue, revenueSchema, "revenue"), "revenue", ["navi-lending", "suilend", "fluid-lending", "current-lending"]),
     yields: validateYieldRows(yields),
     merklOpportunities: validateResult(merklOpportunities, merklOpportunitiesSchema, "merkl opportunities"),
     merklCampaigns: validateResult(merklCampaigns, merklCampaignsSchema, "merkl campaigns"),

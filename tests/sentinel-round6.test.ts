@@ -27,6 +27,7 @@ import * as lastGood from "../lib/last-good-store";
 import { validateOrFail, merklCampaignsSchema } from "../lib/schema";
 import { emptyUserIndexSnapshot } from "../lib/user-index/scan";
 import type { DashboardPayload, PoolRow } from "../lib/types";
+import { withRequiredCompetitorPools } from "./required-stubs";
 
 const COIN_A = "0xaaa::usdc::USDC";
 const COIN_B = "0xbbb::coin::COIN";
@@ -41,7 +42,7 @@ function protocol(tvl: number, borrowed: number) {
 }
 
 function healthyBundle(): FetchBundle {
-  return {
+  return withRequiredCompetitorPools({
     startedAt: Date.now(),
     chains: ok([{ name: "Sui", tvl: 400_000_000 }]),
     historicalChainTvl: ok([
@@ -206,7 +207,7 @@ function healthyBundle(): FetchBundle {
     }),
     coinPrices: ok({ [COIN_A]: 1, [COIN_B]: 1, "0x2::sui::SUI": 1, "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC": 1, "0x44f838219cf67b058f3b37907b655f226153c18e33dfcd0da559a844fea9b1c1::usdsui::USDSUI": 1 }),
     voloVaults: ok({ data: [{ totalStakedUsd: 3_700_000 }] }),
-  };
+  });
 }
 
 function withoutPoolB(bundle: FetchBundle): FetchBundle {

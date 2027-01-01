@@ -13,7 +13,14 @@ function apiField(value: unknown, kind: FieldKind, opts?: { allowZero?: boolean 
 import type { FetchResult } from "./http";
 import { PROTOCOL_FETCH_SLUGS } from "./endpoints";
 import { normalizeCoinType } from "./user-index/symbols";
-import { applyRequiredIdOverrides, REQUIRED_GRAPHQL_POOL_IDS, REQUIRED_VOLO_VAULT_IDS } from "./required-members";
+import {
+  allowNullOptionalFeeRevenue,
+  applyRequiredIdOverrides,
+  REQUIRED_GRAPHQL_POOL_IDS,
+  REQUIRED_ONCHAIN_POOL_IDS,
+  REQUIRED_VOLO_VAULT_IDS,
+  REQUIRED_YIELD_POOL_IDS,
+} from "./required-members";
 
 /**
  * Every source that feeds the decision score or its confidence, directly or
@@ -167,7 +174,10 @@ function overviewHasRequiredRows(data: unknown): boolean {
   );
   if (!deduped.ok) return false;
   for (const row of deduped.rows) {
-    if (row.total30d === undefined || row.total30d === null) continue;
+    if (row.total30d === undefined || row.total30d === null) {
+      if (!allowNullOptionalFeeRevenue() && !(REQUIRED_PROTOCOL_SLUGS as readonly string[]).includes(String(row.slug ?? ""))) return false;
+      continue;
+    }
     if (parseField(row.total30d, "usd", { allowZero: true }) === null) return false;
   }
   for (const slug of REQUIRED_PROTOCOL_SLUGS) {
@@ -297,9 +307,9 @@ export function staticRequiredMembers(key: string): string[] {
   let ids: string[] = [];
   if (key === "chains") ids = ["Sui"];
   else if (key === "fees" || key === "revenue") ids = [...REQUIRED_PROTOCOL_SLUGS];
-  else if (key === "yields") ids = [...REQUIRED_YIELD_PROJECTS];
+  else if (key === "yields") ids = [...REQUIRED_YIELD_POOL_IDS];
   else if (key === "naviPools") ids = [...CORE_NAVI_REQUIRED_SYMBOLS];
-  else if (key === "onchainPools") ids = [...REQUIRED_ONCHAIN_PROTOCOLS];
+  else if (key === "onchainPools") ids = [...REQUIRED_ONCHAIN_POOL_IDS];
   else if (key === "coinPrices") ids = [...REQUIRED_PRICE_COINS];
   else if (key === "graphqlPools") ids = [...REQUIRED_GRAPHQL_POOL_IDS];
   else if (key === "voloVaults") ids = [...REQUIRED_VOLO_VAULT_IDS];
@@ -332,16 +342,16 @@ export function presentRequiredMembers(key: string, data: unknown): string[] {
     return required.filter((slug) => slugs.has(slug));
   }
   if (key === "yields") {
-    const rows = data && typeof data === "object" ? (data as { data?: Array<{ chain?: string; project?: string }> }).data : null;
+    const rows = data && typeof data === "object" ? (data as { data?: Array<{ chain?: string; pool?: string }> }).data : null;
     if (!Array.isArray(rows)) return [];
-    const projects = new Set(rows.filter((row) => row.chain === "Sui").map((row) => String(row.project)));
-    return required.filter((project) => projects.has(project));
+    const pools = new Set(rows.filter((row) => row.chain === "Sui").map((row) => String(row.pool ?? "")));
+    return required.filter((pool) => pools.has(pool));
   }
   if (key === "onchainPools") {
-    const pools = data && typeof data === "object" ? (data as { pools?: Array<{ protocol_id?: string }> }).pools : null;
+    const pools = data && typeof data === "object" ? (data as { pools?: Array<{ protocol_id?: string; symbol?: string }> }).pools : null;
     if (!Array.isArray(pools)) return [];
-    const protocols = new Set(pools.map((pool) => String(pool.protocol_id ?? "")));
-    return required.filter((protocol) => protocols.has(protocol));
+    const ids = new Set(pools.map((pool) => `${String(pool.protocol_id ?? "")}:${String(pool.symbol ?? "")}`));
+    return required.filter((id) => ids.has(id));
   }
   if (key === "graphqlPools") {
     const nodes = (data as { data?: { address?: { dynamicFields?: { nodes?: Array<{ value?: { json?: { id?: unknown } } }> } } } })?.data?.address?.dynamicFields?.nodes;
@@ -412,16 +422,19 @@ function naviPoolAmountsValid(row: unknown): boolean {
     token?: { decimals?: unknown; price?: unknown };
   };
   const decimals = parseApiNumber(item.token?.decimals);
-  const supplyRaw = apiField(item.totalSupplyAmount, "native");
-  const borrowRaw = apiField(item.borrowedAmount, "native", { allowZero: true });
+  const supplyRaw = parseApiNumber(item.totalSupplyAmount);
+  const borrowRaw = parseApiNumber(item.borrowedAmount);
   const price = apiField(item.oracle?.price ?? item.token?.price, "price");
   if (decimals === null || decimals < 0 || decimals > 18 || supplyRaw === null || borrowRaw === null || price === null) return false;
+  if (supplyRaw <= 0 || borrowRaw < 0) return false;
   const scale = 10 ** decimals;
   const supplyTokens = supplyRaw / scale;
   const borrowTokens = borrowRaw / scale;
   const symbol = String((row as { token?: { symbol?: string } }).token?.symbol ?? "").toUpperCase();
   const live = LIVE_TOKEN_SUPPLY[symbol];
   const tokenCap = live ? live * TOKEN_BOUND_MULTIPLE : FIELD_BOUNDS_TOKEN_MAX;
+  const rawCap = tokenCap * scale;
+  if (supplyRaw >= rawCap || borrowRaw >= rawCap) return false;
   if (supplyTokens >= tokenCap || borrowTokens >= tokenCap) return false;
   if (parseField(supplyTokens, "token") === null || parseField(borrowTokens, "borrow") === null) return false;
   if (parseField(supplyTokens * price, "usd") === null || parseField(borrowTokens * price, "usd", { allowZero: true }) === null) return false;
@@ -432,6 +445,7 @@ function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: Sou
   if (!result.ok) return false;
   const data = result.data;
   if (data == null) return true;
+  if ((result.droppedRequired?.length ?? 0) > 0) return true;
   if (missingStaticRequiredMembers(key, data, context.delisted).length > 0) return true;
 
   if (key === "chains") {
