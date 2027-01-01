@@ -2182,7 +2182,11 @@ export function applyLastGood(
     }
     if (key === "pools" && Array.isArray(cur.data) && Array.isArray(prev.data)) {
       const freshIds = new Set((cur.data as PoolRow[]).map((row) => row.pool_id));
-      const missing = (prev.data as PoolRow[]).filter((row) => !freshIds.has(row.pool_id)).map((row) => markStale(row));
+      const freshHasNavi = (cur.data as PoolRow[]).some((row) => row.protocol_id === "navi");
+      // A live NAVI response may drop optional pools. Restore NAVI rows only when the fresh payload has none.
+      const missing = (prev.data as PoolRow[])
+        .filter((row) => !freshIds.has(row.pool_id) && (row.protocol_id !== "navi" || !freshHasNavi))
+        .map((row) => markStale(row));
       if (missing.length) {
         fresh.sections.pools = {
           ...cur,

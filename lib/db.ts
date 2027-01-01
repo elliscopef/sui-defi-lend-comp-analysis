@@ -11,8 +11,13 @@ export async function sql<T = Record<string, unknown>>(
   params: unknown[] = [],
 ): Promise<T[]> {
   if (databaseUrl !== "") {
-    cache.dbPool ??= new pg.Pool({ connectionString: databaseUrl, max: 5 });
-    return (await cache.dbPool.query(text, params)).rows as T[];
+    try {
+      cache.dbPool ??= new pg.Pool({ connectionString: databaseUrl, max: 5 });
+      return (await cache.dbPool.query(text, params)).rows as T[];
+    } catch (error) {
+      markPostgresUnreachable();
+      throw error;
+    }
   }
   const building =
     process.env.npm_lifecycle_event === "build" || process.env.NEXT_PHASE === "phase-production-build";
@@ -51,11 +56,19 @@ async function startLocal(): Promise<PGlite> {
   }
 }
 
+let postgresUnreachable = false;
+
+export function markPostgresUnreachable(): void {
+  postgresUnreachable = true;
+}
+
 export function storeDurability(): {
   durable: boolean;
   kind: "postgres" | "pglite-file" | "pglite-memory" | "unavailable";
 } {
-  if ((process.env.DATABASE_URL?.trim() ?? "") !== "") return { durable: true, kind: "postgres" };
+  if ((process.env.DATABASE_URL?.trim() ?? "") !== "") {
+    return postgresUnreachable ? { durable: false, kind: "unavailable" } : { durable: true, kind: "postgres" };
+  }
   if (process.env.VITEST === "true") return { durable: false, kind: "pglite-memory" };
   if (process.env.NODE_ENV === "production") return { durable: false, kind: "unavailable" };
   return { durable: true, kind: "pglite-file" };

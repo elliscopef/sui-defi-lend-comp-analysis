@@ -168,7 +168,7 @@ function healthyBundle(): FetchBundle {
           id: 10,
           totalSupplyAmount: "3650000000000000", // 3,650,000 tokens at 1e9 scaling
           borrowedAmount: "1000000000000000",
-          token: { symbol: "USDC" },
+          token: { symbol: "USDC", decimals: 6 },
           oracle: { price: "1" },
           supplyIncentiveApyInfo: { vaultApr: "4", boostedApr: "2", apy: "6" },
         },
@@ -176,9 +176,17 @@ function healthyBundle(): FetchBundle {
           id: 11,
           totalSupplyAmount: "7300000000000000", // 7,300,000 tokens
           borrowedAmount: "1000000000000000",
-          token: { symbol: "SUI" },
+          token: { symbol: "SUI", decimals: 9 },
           oracle: { price: "1" },
           supplyIncentiveApyInfo: { vaultApr: "3", boostedApr: "1", apy: "4" },
+        },
+        {
+          id: 12,
+          totalSupplyAmount: "1000000000000",
+          borrowedAmount: "100000000000",
+          token: { symbol: "USDSUI", decimals: 6 },
+          oracle: { price: "1" },
+          supplyIncentiveApyInfo: { vaultApr: "0", boostedApr: "0", apy: "0" },
         },
       ],
     }),

@@ -8,7 +8,14 @@ import {
   type DecisionSafetyMemory,
 } from "./build-payload";
 import { fetchAllSources, type FetchBundle } from "./fetch-bundle";
-import { collectMembership, registryStatus, rejectEmptySources, type SourceMembership } from "./decision-sources";
+import {
+  DECISION_SOURCE_REGISTRY,
+  missingStaticRequiredMembers,
+  registryStatus,
+  rejectEmptySources,
+  REQUIRED_MEMBER_DELIST_RUNS,
+  type RequiredAbsenceState,
+} from "./decision-sources";
 import { parseFiniteNumber } from "./finite";
 import type { FetchResult } from "./http";
 import { storeDurability } from "./db";
@@ -358,12 +365,12 @@ export function attachStoreHealth(
     },
   ];
   if (storeStatus === "degraded" && payload.overallStatus === "ok") payload.overallStatus = "partial";
-  // Production with no durable store cannot keep a healthy baseline, so confidence must degrade.
-  if (
+  // Missing or unreachable storage cannot keep a healthy baseline, so confidence must degrade.
+  if (storeStatus === "degraded" || ((process.env.DATABASE_URL?.trim() ?? "") !== "" && !durability.durable) || (
     process.env.NODE_ENV === "production" &&
     process.env.VITEST !== "true" &&
     !durability.durable
-  ) {
+  )) {
     payload.decision_engine = { ...payload.decision_engine, confidence: "degraded" };
     if (payload.overallStatus === "ok") payload.overallStatus = "partial";
   }
@@ -545,23 +552,66 @@ async function dropAbsentPools(
   return { payload: merged, degraded };
 }
 
-async function loadMembership(): Promise<SourceMembership> {
+async function loadRequiredAbsence(): Promise<RequiredAbsenceState> {
   try {
-    const saved = await loadSourceLastGood("sourceMembership");
-    return saved?.data && typeof saved.data === "object" ? (saved.data as SourceMembership) : {};
+    const saved = await loadSourceLastGood("requiredAbsence");
+    const data = saved?.data as RequiredAbsenceState | undefined;
+    return {
+      misses: data?.misses && typeof data.misses === "object" ? data.misses : {},
+      delisted: Array.isArray(data?.delisted) ? data.delisted : [],
+    };
   } catch {
-    return {};
+    return { misses: {}, delisted: [] };
   }
 }
 
+function missingRequiredNow(bundle: FetchBundle, delisted: string[]): string[] {
+  const missing: string[] = [];
+  for (const key of DECISION_SOURCE_REGISTRY) {
+    const result = key.startsWith("protocol:")
+      ? bundle.protocols[key.slice("protocol:".length)]
+      : (bundle as unknown as Record<string, { ok: boolean; data?: unknown }>)[key];
+    if (!result?.ok) continue;
+    for (const member of missingStaticRequiredMembers(key, result.data, delisted)) missing.push(`${key}:${member}`);
+  }
+  return missing;
+}
+
+async function ageRequiredMembers(bundle: FetchBundle, state: RequiredAbsenceState): Promise<RequiredAbsenceState> {
+  const missing = missingRequiredNow(bundle, state.delisted);
+  const presentKeys = new Set(missing);
+  const next: RequiredAbsenceState = { misses: { ...state.misses }, delisted: [...state.delisted] };
+  for (const key of Object.keys(next.misses)) {
+    if (!presentKeys.has(key)) delete next.misses[key];
+  }
+  const probeDelisted = [...next.delisted, ...missing];
+  const probe = rejectEmptySources(bundle, undefined, probeDelisted);
+  const otherwiseHealthy = registryStatus(probe, [], undefined, probeDelisted).healthy;
+  if (otherwiseHealthy) {
+    for (const member of missing) {
+      next.misses[member] = (next.misses[member] ?? 0) + 1;
+      if (next.misses[member] >= REQUIRED_MEMBER_DELIST_RUNS && !next.delisted.includes(member)) {
+        next.delisted.push(member);
+        console.log(`Required member ${member} absent for ${REQUIRED_MEMBER_DELIST_RUNS} otherwise-healthy runs; treating as delisted`);
+      }
+    }
+  }
+  try {
+    await saveSourceLastGood("requiredAbsence", next, new Date().toISOString());
+  } catch {
+    // Aging still applies in memory for this process if the store write fails.
+  }
+  return next;
+}
+
 async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promise<DashboardPayload> {
-  const previousMembers = await loadMembership();
   const rawFetched = await fetchAllSources();
+  const aged = await ageRequiredMembers(rawFetched, await loadRequiredAbsence());
   const freshPriceCoins =
     rawFetched.coinPrices.ok && rawFetched.coinPrices.data && typeof rawFetched.coinPrices.data === "object"
       ? Object.keys(rawFetched.coinPrices.data)
       : [];
-  const fetched = rejectEmptySources(rawFetched, previousMembers);
+  const fetched = rejectEmptySources(rawFetched, undefined, aged.delisted);
   const fetchedAt = new Date().toISOString();
   registryHealthy = false;
   let storeStatus: "live" | "degraded" = "live";
@@ -663,9 +713,10 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
   if (merged.meta.served_from_last_good || Object.values(merged.sections).some((section) => section.status === "degraded")) {
     merged = rescoreDecisionFromPayload(merged, safety);
   }
-  const registry = registryStatus(fetched, staleKeys, previousMembers);
+  const registry = registryStatus(fetched, staleKeys, undefined, aged.delisted);
+  const freshMissingRequired = missingRequiredNow(rawFetched, aged.delisted);
   const inputsComplete = decisionInputsComplete(merged);
-  registryHealthy = registry.healthy && inputsComplete && !merged.meta.served_from_last_good;
+  registryHealthy = registry.healthy && inputsComplete && !merged.meta.served_from_last_good && freshMissingRequired.length === 0;
   if (!registryHealthy) {
     merged.decision_engine = { ...merged.decision_engine, confidence: "degraded" };
     if (merged.overallStatus === "ok") merged.overallStatus = "partial";
@@ -688,14 +739,6 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
   if (await saveDecisionMemory(merged, safety)) {
     storeStatus = "degraded";
     merged = attachStoreHealth(merged, storeStatus, fetchedAt);
-  }
-  if (baselineMayBeSaved(merged, registryHealthy)) {
-    try {
-      await saveSourceLastGood("sourceMembership", collectMembership(fetched), fetchedAt);
-    } catch {
-      storeStatus = "degraded";
-      merged = attachStoreHealth(merged, storeStatus, fetchedAt);
-    }
   }
   if (safety.healthyScore === null && !baselineMayBeSaved(merged, registryHealthy)) {
     const score = merged.decision_engine.score;

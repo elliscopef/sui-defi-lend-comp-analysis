@@ -205,7 +205,7 @@ export const coinPricesResponseSchema = z
   })
   .passthrough();
 
-export const coinPricesSchema = z.record(z.string(), z.number());
+export const coinPricesSchema = z.record(z.string(), z.union([z.number(), z.null()]));
 
 export function validateOrFail<T>(
   schema: z.ZodType<T>,

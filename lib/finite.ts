@@ -13,11 +13,12 @@ export function parseNonNegativeNumber(value: unknown): number | null {
   return parsed !== null && parsed >= 0 ? parsed : null;
 }
 
-export type FieldKind = "usd" | "native" | "price" | "count" | "pct" | "ratio" | "flow";
+export type FieldKind = "usd" | "native" | "token" | "price" | "count" | "pct" | "ratio" | "flow";
 
 export const FIELD_BOUNDS: Record<FieldKind, { min: number; max: number; exclusiveMin?: boolean }> = {
   usd: { min: 0, max: 1e12 },
   native: { min: 0, max: 1e18 },
+  token: { min: 0, max: 1e12 },
   price: { min: 0, max: 1e7, exclusiveMin: true },
   count: { min: 0, max: 1e12 },
   pct: { min: -1000, max: 1000 },

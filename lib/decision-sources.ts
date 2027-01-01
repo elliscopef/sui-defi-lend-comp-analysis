@@ -50,13 +50,23 @@ const REQUIRED_PROTOCOL_SLUGS = ["navi-lending", "suilend", "fluid-lending", "cu
 const REQUIRED_ONCHAIN_PROTOCOLS = ["suilend", "current", "fluid"] as const;
 const REQUIRED_YIELD_PROJECTS = ["suilend", "fluid-lending", "current"] as const;
 const LENDING_PROTOCOL_SLUGS = new Set(["navi-lending", "suilend", "fluid-lending", "current-lending"]);
-const CORE_NAVI_SYMBOLS = new Set(["USDC", "USDSUI", "SUI", "HASUI", "AFSUI", "VSUI", "SSUI", "WBTC", "XBTC", "LBTC"]);
+/** Static core NAVI pools. Membership never follows whatever the last healthy run happened to contain. */
+export const CORE_NAVI_REQUIRED_SYMBOLS = ["USDC", "USDSUI", "SUI"] as const;
+export const REQUIRED_PRICE_COINS = [SUI_COIN_TYPE, USDC_COIN_TYPE] as const;
+export const PRICE_ALIAS_TOLERANCE = 0.005;
+export const REQUIRED_MEMBER_DELIST_RUNS = 3;
 
 export type SourceMembership = Record<string, string[]>;
+
+export interface RequiredAbsenceState {
+  misses: Record<string, number>;
+  delisted: string[];
+}
 
 export interface SourceValidationContext {
   bundle?: FetchBundle;
   previousMembers?: SourceMembership;
+  delisted?: string[];
 }
 
 function resultFor(bundle: FetchBundle, key: string): FetchResult<unknown> | undefined {
@@ -239,10 +249,10 @@ function coinPricesComplete(data: unknown): boolean {
     if (price === null) return false;
     const canonical = (normalizeCoinType(key) ?? key).toLowerCase();
     const previous = byCanonical.get(canonical);
-    if (previous !== undefined && previous !== price) return false;
+    if (previous !== undefined && Math.abs(previous - price) / Math.max(previous, price) > PRICE_ALIAS_TOLERANCE) return false;
     byCanonical.set(canonical, price);
     if (isSuiPriceKey(key)) {
-      if (suiPrice !== null && suiPrice !== price) return false;
+      if (suiPrice !== null && Math.abs(suiPrice - price) / Math.max(suiPrice, price) > PRICE_ALIAS_TOLERANCE) return false;
       suiPrice = price;
     }
     if (isUsdcPriceKey(key)) usdcPrice = price;
@@ -252,11 +262,58 @@ function coinPricesComplete(data: unknown): boolean {
   return suiPrice !== null && usdcPrice !== null;
 }
 
-function missingPreviousMembers(key: string, current: string[], previous?: SourceMembership): boolean {
-  const held = previous?.[key];
-  if (!held?.length) return false;
-  const have = new Set(current);
-  return held.some((member) => !have.has(member));
+export function staticRequiredMembers(key: string): string[] {
+  if (key === "chains") return ["Sui"];
+  if (key === "fees" || key === "revenue") return [...REQUIRED_PROTOCOL_SLUGS];
+  if (key === "yields") return [...REQUIRED_YIELD_PROJECTS];
+  if (key === "naviPools") return [...CORE_NAVI_REQUIRED_SYMBOLS];
+  if (key === "onchainPools") return [...REQUIRED_ONCHAIN_PROTOCOLS];
+  if (key === "coinPrices") return [...REQUIRED_PRICE_COINS];
+  if (key.startsWith("protocol:")) return [key];
+  return [];
+}
+
+export function presentRequiredMembers(key: string, data: unknown): string[] {
+  const required = staticRequiredMembers(key);
+  if (!required.length) return [];
+  if (key === "naviPools") {
+    const rows = data && typeof data === "object" ? (data as { data?: Array<{ token?: { symbol?: string } }> }).data : null;
+    if (!Array.isArray(rows)) return [];
+    const symbols = new Set(rows.map((row) => String(row.token?.symbol ?? "").toUpperCase()));
+    return required.filter((symbol) => symbols.has(symbol));
+  }
+  if (key === "coinPrices") {
+    if (!data || typeof data !== "object") return [];
+    const keys = Object.keys(data as Record<string, unknown>);
+    return required.filter((coin) => keys.some((alias) => (normalizeCoinType(alias) ?? alias).toLowerCase() === coin || (coin === SUI_COIN_TYPE && isSuiPriceKey(alias)) || (coin === USDC_COIN_TYPE && isUsdcPriceKey(alias))));
+  }
+  if (key === "chains" && Array.isArray(data)) {
+    return data.some((row) => row && typeof row === "object" && (row as { name?: unknown }).name === "Sui") ? ["Sui"] : [];
+  }
+  if ((key === "fees" || key === "revenue")) {
+    const rows = overviewRows(data) ?? [];
+    const slugs = new Set(rows.map((row) => String(row.slug ?? "")));
+    return required.filter((slug) => slugs.has(slug));
+  }
+  if (key === "yields") {
+    const rows = data && typeof data === "object" ? (data as { data?: Array<{ chain?: string; project?: string }> }).data : null;
+    if (!Array.isArray(rows)) return [];
+    const projects = new Set(rows.filter((row) => row.chain === "Sui").map((row) => String(row.project)));
+    return required.filter((project) => projects.has(project));
+  }
+  if (key === "onchainPools") {
+    const pools = data && typeof data === "object" ? (data as { pools?: Array<{ protocol_id?: string }> }).pools : null;
+    if (!Array.isArray(pools)) return [];
+    const protocols = new Set(pools.map((pool) => String(pool.protocol_id ?? "")));
+    return required.filter((protocol) => protocols.has(protocol));
+  }
+  return required;
+}
+
+export function missingStaticRequiredMembers(key: string, data: unknown, delisted: string[] = []): string[] {
+  const present = new Set(presentRequiredMembers(key, data));
+  const retired = new Set(delisted);
+  return staticRequiredMembers(key).filter((member) => !present.has(member) && !retired.has(`${key}:${member}`));
 }
 
 export function requiredMembersFor(key: string, data: unknown, bundle?: FetchBundle): string[] {
@@ -275,7 +332,7 @@ export function requiredMembersFor(key: string, data: unknown, bundle?: FetchBun
     const rows = data && typeof data === "object" ? (data as { data?: Array<{ id?: unknown; token?: { symbol?: string } }> }).data : null;
     if (!Array.isArray(rows)) return [];
     return rows
-      .filter((row) => CORE_NAVI_SYMBOLS.has(String(row.token?.symbol ?? "").toUpperCase()))
+      .filter((row) => (CORE_NAVI_REQUIRED_SYMBOLS as readonly string[]).includes(String(row.token?.symbol ?? "").toUpperCase()))
       .map((row) => String(row.id));
   }
   if (key === "onchainPools") {
@@ -298,12 +355,33 @@ export function requiredMembersFor(key: string, data: unknown, bundle?: FetchBun
   return [key];
 }
 
+function naviPoolAmountsValid(row: unknown): boolean {
+  if (!row || typeof row !== "object") return false;
+  const item = row as {
+    totalSupplyAmount?: unknown;
+    borrowedAmount?: unknown;
+    oracle?: { price?: unknown };
+    token?: { decimals?: unknown; price?: unknown };
+  };
+  const decimals = parseFiniteNumber(item.token?.decimals);
+  const supplyRaw = parseFiniteNumber(item.totalSupplyAmount);
+  const borrowRaw = parseFiniteNumber(item.borrowedAmount);
+  const price = parseField(item.oracle?.price ?? item.token?.price, "price");
+  if (decimals === null || decimals < 0 || decimals > 18 || supplyRaw === null || borrowRaw === null || price === null) return false;
+  if (supplyRaw < 0 || borrowRaw < 0) return false;
+  const scale = 10 ** decimals;
+  const supplyTokens = supplyRaw / scale;
+  const borrowTokens = borrowRaw / scale;
+  if (parseField(supplyTokens, "token") === null || parseField(borrowTokens, "token") === null) return false;
+  if (parseField(supplyTokens * price, "usd") === null || parseField(borrowTokens * price, "usd") === null) return false;
+  return true;
+}
+
 function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: SourceValidationContext = {}): boolean {
   if (!result.ok) return false;
   const data = result.data;
   if (data == null) return true;
-  const members = requiredMembersFor(key, data, context.bundle);
-  if (missingPreviousMembers(key, members, context.previousMembers)) return true;
+  if (missingStaticRequiredMembers(key, data, context.delisted).length > 0) return true;
 
   if (key === "chains") {
     if (!Array.isArray(data) || data.length === 0) return true;
@@ -321,8 +399,11 @@ function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: Sou
   }
   if (key === "stablecoins") {
     if (!historyCovers(data, STABLECOIN_30D_MIN_COVERAGE_DAYS)) return true;
-    const latest = Array.isArray(data) ? historyValue(data[data.length - 1], "usd") : null;
-    return !latest || latest.value === 0;
+    if (!Array.isArray(data) || data.some((row) => {
+      const point = historyValue(row, "usd");
+      return !point || point.value === 0;
+    })) return true;
+    return false;
   }
   if (key === "fees" || key === "revenue") return !overviewHasRequiredRows(data);
   if (key === "yields") {
@@ -361,18 +442,7 @@ function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: Sou
       }),
     );
     if (!deduped.ok) return true;
-    const symbols = new Set(
-      deduped.rows.map((row) => String((row as { token?: { symbol?: string } }).token?.symbol ?? "").toUpperCase()),
-    );
-    if (!symbols.has("SUI") || !symbols.has("USDC")) return true;
-    return deduped.rows.some((row) => {
-      const item = row as { totalSupplyAmount?: unknown; borrowedAmount?: unknown; oracle?: { price?: unknown } };
-      return (
-        parseField(item.totalSupplyAmount, "native") === null ||
-        parseField(item.borrowedAmount, "native") === null ||
-        parseField(item.oracle?.price, "price") === null
-      );
-    });
+    return deduped.rows.some((row) => !naviPoolAmountsValid(row));
   }
   if (key === "bridgeAggregators") {
     if (!data || typeof data !== "object") return true;
@@ -480,8 +550,8 @@ function sourceIsInvalid(key: string, result: FetchResult<unknown>, context: Sou
     return deduped.rows.some((row) => parseField((row as { totalStakedUsd?: unknown }).totalStakedUsd, "usd") === null);
   }
   if (key === "dexs") {
-    const record = data && typeof data === "object" ? (data as { total24h?: unknown; change_7d?: unknown; change_1d?: unknown; protocols?: Array<{ slug?: unknown; total24h?: unknown }> }) : null;
-    if (!record || parseField(record.total24h, "usd") === null) return true;
+    const record = data && typeof data === "object" ? (data as { total24h?: unknown; total7d?: unknown; change_7d?: unknown; change_1d?: unknown; protocols?: Array<{ slug?: unknown; total24h?: unknown }> }) : null;
+    if (!record || parseField(record.total24h, "usd") === null || parseField(record.total7d, "usd") === null || parseField(record.change_7d, "pct") === null) return true;
     if (record.change_7d !== undefined && record.change_7d !== null && parseField(record.change_7d, "pct") === null) return true;
     if (record.change_1d !== undefined && record.change_1d !== null && parseField(record.change_1d, "pct") === null) return true;
     if (Array.isArray(record.protocols)) {
@@ -549,12 +619,13 @@ export function registryStatus(
   bundle: FetchBundle,
   staleKeys: string[] = [],
   previousMembers?: SourceMembership,
+  delisted: string[] = [],
 ): { healthy: boolean; failed: string[] } {
   const stale = new Set(staleKeys);
   const failed: string[] = [];
   for (const key of DECISION_SOURCE_REGISTRY) {
     const result = resultFor(bundle, key);
-    if (!result || !result.ok || sourceIsIncomplete(key, result, { bundle, previousMembers }) || stale.has(key)) failed.push(key);
+    if (!result || !result.ok || sourceIsIncomplete(key, result, { bundle, previousMembers, delisted }) || stale.has(key)) failed.push(key);
   }
   return { healthy: failed.length === 0, failed };
 }
@@ -642,12 +713,12 @@ function dedupeSourceData(key: string, data: unknown): unknown {
 }
 
 /** Turn empty or invalid successful payloads into failures before they are scored or saved. */
-export function rejectEmptySources(bundle: FetchBundle, previousMembers?: SourceMembership): FetchBundle {
+export function rejectEmptySources(bundle: FetchBundle, previousMembers?: SourceMembership, delisted: string[] = []): FetchBundle {
   const next: FetchBundle = { ...bundle, protocols: { ...bundle.protocols } };
   for (const key of DECISION_SOURCE_REGISTRY) {
     const result = resultFor(next, key);
     if (!result || !result.ok) continue;
-    if (sourceIsIncomplete(key, result, { bundle: next, previousMembers })) {
+    if (sourceIsIncomplete(key, result, { bundle: next, previousMembers, delisted })) {
       const failed = {
         ok: false as const,
         error: `${key} returned incomplete data`,
