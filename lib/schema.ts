@@ -1,29 +1,5 @@
 import { z } from "zod";
 
-export const chainsSchema = z.array(
-  z.object({
-    name: z.string(),
-    tvl: z.number(),
-  }).passthrough(),
-);
-
-export const yieldsSchema = z.object({
-  data: z.array(
-    z.object({
-      pool: z.string(),
-      project: z.string(),
-      symbol: z.string(),
-      chain: z.string(),
-      poolMeta: z.string().nullable().optional(),
-      tvlUsd: z.number().nullable().optional(),
-      apyBase: z.number().nullable().optional(),
-      apyReward: z.number().nullable().optional(),
-      apy: z.number().nullable().optional(),
-      underlyingTokens: z.array(z.string()).nullable().optional(),
-    }).passthrough(),
-  ),
-});
-
 export const naviPoolsSchema = z.object({
   data: z.array(
     z.object({
@@ -63,8 +39,8 @@ export const merklOpportunitySchema = z
 export const merklCampaignSchema = z
   .object({
     campaignId: z.string(),
-    startTimestamp: z.number(),
-    endTimestamp: z.number(),
+    startTimestamp: z.union([z.number(), z.string()]).nullable().optional(),
+    endTimestamp: z.union([z.number(), z.string()]).nullable().optional(),
     amount: z.union([z.string(), z.number()]),
     opportunityId: z.string().optional(),
     type: z.string().optional(),
@@ -73,7 +49,6 @@ export const merklCampaignSchema = z
 
 export const merklOpportunitiesSchema = z.array(merklOpportunitySchema);
 export const merklCampaignsSchema = z.array(merklCampaignSchema);
-export const merklListSchema = merklCampaignsSchema;
 
 export const llamaProtocolSchema = z
   .object({

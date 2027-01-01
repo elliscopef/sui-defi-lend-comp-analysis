@@ -10,7 +10,7 @@ import {
   YIELDS_PROJECTS,
 } from "./integrity";
 import { metric, pctDelta, unavailable, worstProvenance } from "./metrics";
-import { scoreDecisionEngine, type DecisionInputs } from "./decision-engine";
+import { bandPosture, scoreDecisionEngine, type DecisionInputs } from "./decision-engine";
 import { formatEt } from "./time";
 import type { FetchBundle, LlamaProtocol, YieldPool } from "./fetch-bundle";
 import type {
@@ -1648,8 +1648,37 @@ export function computeNaviNativeDailyIncentive(pools: PoolRow[] | null | undefi
   return metric(sum, "usd", stale ? "stale" : "estimated", "derived", asOf, { method });
 }
 
-/** Recompute pool-derived War Room metrics after last-good restores change pool provenance. */
-export function rescoreDecisionFromPayload(payload: DashboardPayload): DashboardPayload {
+const POSTURE_RANK: Record<DashboardPayload["decision_engine"]["posture"], number> = {
+  insufficient_data: 0,
+  conservative: 1,
+  balanced: 2,
+  selective_offense: 3,
+  aggressive: 4,
+};
+
+export interface DecisionSafetyMemory {
+  healthyScore: number | null;
+  healthyPosture: DashboardPayload["decision_engine"]["posture"] | null;
+  guardrails: DashboardPayload["decision_engine"]["guardrail_overrides"];
+}
+
+function asStale(input: Metric, reason: string): Metric {
+  return { ...input, provenance: "stale", reason: input.reason ?? reason };
+}
+
+function staleBlank(unit: Metric["unit"], source: Metric["source"], asOf: string, reason: string): Metric {
+  return { value: null, unit, provenance: "stale", source, as_of_utc: asOf, reason };
+}
+
+function liveMetric(input: Metric | undefined, fallback: Metric): Metric {
+  return input ?? fallback;
+}
+
+/** Recompute the decision engine after restores. Stale inputs stay stale and are not scored as estimated. */
+export function rescoreDecisionFromPayload(
+  payload: DashboardPayload,
+  memory: DecisionSafetyMemory = { healthyScore: null, healthyPosture: null, guardrails: [] },
+): DashboardPayload {
   const macro = payload.sections.macro.data;
   const protocols = payload.sections.protocols.data ?? [];
   const navi = protocols.find((row) => row.id === "navi");
@@ -1662,62 +1691,137 @@ export function rescoreDecisionFromPayload(payload: DashboardPayload): Dashboard
   const utilPools = naviPools.filter((p) => ["USDC", "USDSUI", "SUI"].includes(p.asset_symbol.toUpperCase()) || p.asset_class === "btc");
   let utilS = 0;
   let utilW = 0;
+  let utilStale = false;
   for (const pool of utilPools) {
+    if (pool.utilization_pct.provenance === "stale" || pool.supplied_usd.provenance === "stale") utilStale = true;
     if (pool.utilization_pct.value === null || pool.supplied_usd.value === null) continue;
+    if (pool.utilization_pct.provenance === "stale" || pool.supplied_usd.provenance === "stale") continue;
     utilS += pool.utilization_pct.value * pool.supplied_usd.value;
     utilW += pool.supplied_usd.value;
   }
   const ratios = protocols
     .filter((row) => row.id !== "navi")
     .map((row) => row.subsidy_to_revenue_ratio)
-    .filter((metricValue) => metricValue.value !== null);
+    .filter((metricValue) => metricValue.value !== null && metricValue.provenance !== "stale");
   const maxRatio = ratios.length ? Math.max(...ratios.map((item) => item.value ?? 0)) : null;
+  const spreadStale =
+    navi?.tvl_share_pct.provenance === "stale" || navi?.revenue_share_pct.provenance === "stale";
   const spread =
+    !spreadStale &&
     navi?.revenue_share_pct.value !== null &&
     navi?.revenue_share_pct.value !== undefined &&
     navi?.tvl_share_pct.value !== null &&
     navi?.tvl_share_pct.value !== undefined
       ? navi.revenue_share_pct.value - navi.tvl_share_pct.value
       : null;
-  payload.decision_engine = scoreDecisionEngine({
-    stablecoin30dPct: macro?.stablecoin_30d_pct ?? unavailable("pct", "defillama", "Stablecoin trend unavailable"),
-    bridgeFlow7dUsd: macro?.net_bridge_flow_7d_usd ?? unavailable("usd", "wormhole", "Bridge flow unavailable"),
-    bridgeFlow30dUsd: macro?.net_bridge_flow_30d_usd ?? unavailable("usd", "wormhole", "Bridge flow unavailable"),
-    stablecoinSupplyUsd: macro?.stablecoin_supply_usd ?? unavailable("usd", "defillama", "Stablecoin supply unavailable"),
-    chainTvl30dPct: macro?.chain_tvl_30d_pct ?? unavailable("pct", "defillama", "Chain TVL trend unavailable"),
-    nearestCompetitorCliffDays: competitor?.days_remaining ?? unavailable("days", "merkl", "No live competitor cliff"),
+  const asOf = payload.valuationTimestampUtc;
+  const subsidiesStale = payload.sections.subsidies.status === "degraded";
+  const cliffBase = competitor?.days_remaining ?? unavailable("days", "merkl", "No live competitor cliff");
+  const cliff = subsidiesStale || cliffBase.provenance === "stale" ? asStale(cliffBase, "Competitor cliff stale") : cliffBase;
+  const poolsStale = payload.sections.pools.status === "degraded" || utilStale;
+  const utilMetric = utilStale
+    ? staleBlank("pct", "derived", asOf, "Core utilization stale")
+    : metric(
+        utilW > 0 ? utilS / utilW : null,
+        "pct",
+        utilW > 0 ? "estimated" : "unavailable",
+        "derived",
+        asOf,
+        { reason: "Core utilization unavailable" },
+      );
+  const priorIncentive = payload.decision_engine.pillars
+    .flatMap((pillar) => pillar.sub_metrics)
+    .find((item) => item.id === "p2b")?.input_value;
+  const incentive = poolsStale
+    ? asStale(priorIncentive ?? unavailable("pct", "derived", "Competitor incentive share stale"), "Competitor incentive share stale")
+    : liveMetric(priorIncentive, unavailable("pct", "derived", "Competitor incentive share unavailable"));
+  const priorOrganic = payload.decision_engine.pillars
+    .flatMap((pillar) => pillar.sub_metrics)
+    .find((item) => item.id === "p4c")?.input_value;
+  const organic = poolsStale
+    ? asStale(priorOrganic ?? unavailable("pct", "derived", "Organic share stale"), "Organic share stale")
+    : liveMetric(priorOrganic, unavailable("pct", "derived", "Organic share unavailable"));
+  const macroStale = payload.sections.macro.status === "degraded";
+  const staleMacro = (input: Metric | undefined, unit: Metric["unit"], source: Metric["source"], reason: string): Metric => {
+    const current = input ?? unavailable(unit, source, reason);
+    return macroStale || current.provenance === "stale" ? asStale(current, reason) : current;
+  };
+
+  const scored = scoreDecisionEngine({
+    stablecoin30dPct: staleMacro(macro?.stablecoin_30d_pct, "pct", "defillama", "Stablecoin trend stale"),
+    bridgeFlow7dUsd: staleMacro(macro?.net_bridge_flow_7d_usd, "usd", "wormhole", "Bridge flow stale"),
+    bridgeFlow30dUsd: staleMacro(macro?.net_bridge_flow_30d_usd, "usd", "wormhole", "Bridge flow stale"),
+    stablecoinSupplyUsd: staleMacro(macro?.stablecoin_supply_usd, "usd", "defillama", "Stablecoin supply stale"),
+    chainTvl30dPct: staleMacro(macro?.chain_tvl_30d_pct, "pct", "defillama", "Chain TVL trend stale"),
+    nearestCompetitorCliffDays: cliff,
     competitorCampaignsConfirmedNone: payload.sections.subsidies.status === "ok" && !competitor,
-    competitorIncentiveSharePct: unavailable("pct", "derived", "Competitor incentive share recomputed from restored pools"),
-    competitorSubsidyToRevenueMax: metric(
-      maxRatio,
-      "ratio",
-      ratios.some((item) => item.provenance === "stale") ? "stale" : maxRatio === null ? "unavailable" : "estimated",
-      "derived",
-      payload.valuationTimestampUtc,
-    ),
-    naviCoreUtilizationPct: metric(
-      utilW > 0 ? utilS / utilW : null,
-      "pct",
-      pools.some((p) => p.provenance === "stale") ? "stale" : "estimated",
-      "derived",
-      payload.valuationTimestampUtc,
-    ),
+    competitorIncentiveSharePct: incentive.provenance === "stale" ? incentive : incentive,
+    competitorSubsidyToRevenueMax: protocols.some(
+      (row) => row.id !== "navi" && row.subsidy_to_revenue_ratio.provenance === "stale",
+    )
+      ? staleBlank("ratio", "derived", asOf, "Competitor subsidy ratio stale")
+      : metric(maxRatio, "ratio", maxRatio === null ? "unavailable" : "estimated", "derived", asOf),
+    naviCoreUtilizationPct: utilMetric,
     naviCoreBottleneckPools: [],
-    naviBorrows7dPct: navi?.borrows_7d_pct ?? unavailable("pct", "defillama", "NAVI borrow trend unavailable"),
+    naviBorrows7dPct: navi?.borrows_7d_pct.provenance === "stale"
+      ? navi.borrows_7d_pct
+      : navi?.borrows_7d_pct ?? unavailable("pct", "defillama", "NAVI borrow trend unavailable"),
     voloCuratorTvl7dPct: unavailable("pct", "derived", "Volo/Curator flow unavailable"),
-    naviRevenueMinusTvlSharePp: metric(
-      spread,
-      "pp",
-      navi?.tvl_share_pct.provenance === "stale" || navi?.revenue_share_pct.provenance === "stale" ? "stale" : "estimated",
-      "derived",
-      payload.valuationTimestampUtc,
-    ),
-    naviSubsidyToRevenue: navi?.subsidy_to_revenue_ratio ?? unavailable("ratio", "derived", "NAVI subsidy ratio unavailable"),
+    naviRevenueMinusTvlSharePp: spreadStale
+      ? staleBlank("pp", "derived", asOf, "Revenue spread stale")
+      : metric(spread, "pp", spread === null ? "unavailable" : "estimated", "derived", asOf),
+    naviSubsidyToRevenue:
+      navi?.subsidy_to_revenue_ratio.provenance === "stale"
+        ? navi.subsidy_to_revenue_ratio
+        : navi?.subsidy_to_revenue_ratio ?? unavailable("ratio", "derived", "NAVI subsidy ratio unavailable"),
     peerMedianSubsidyToRevenue: unavailable("ratio", "derived", "Peer median unavailable"),
-    naviOrganicBaseSharePct: unavailable("pct", "derived", "Organic share unavailable"),
-    asOf: payload.valuationTimestampUtc,
+    naviOrganicBaseSharePct: organic,
+    asOf,
   });
+
+  payload.decision_engine = applyDecisionSafety(scored, payload, memory);
   return payload;
+}
+
+function macroLiveClear(payload: DashboardPayload): boolean {
+  const macro = payload.sections.macro.data;
+  if (!macro || payload.sections.macro.status === "degraded") return false;
+  const stable = macro.stablecoin_30d_pct;
+  const bridge = macro.net_bridge_flow_30d_usd;
+  if (stable.provenance === "stale" || bridge.provenance === "stale") return false;
+  if (stable.value === null || bridge.value === null) return false;
+  return !(stable.value < -5 && bridge.value < 0);
+}
+
+function applyDecisionSafety(
+  scored: DashboardPayload["decision_engine"],
+  payload: DashboardPayload,
+  memory: DecisionSafetyMemory,
+): DashboardPayload["decision_engine"] {
+  const next = { ...scored, guardrail_overrides: [...scored.guardrail_overrides], triggered_rules: [...scored.triggered_rules] };
+  const held = memory.guardrails.find((item) => item.id === "G1");
+  const already = next.guardrail_overrides.some((item) => item.id === "G1");
+  if (held && !already && !macroLiveClear(payload)) {
+    next.guardrail_overrides.push(held);
+    next.triggered_rules.push({ rule_id: "G1", description: held.reason, guardrail: true });
+    if (next.posture === "aggressive" || next.posture === "selective_offense") next.posture = "balanced";
+  }
+  const healthyScore = memory.healthyScore;
+  if (healthyScore !== null && next.score !== null && next.score > healthyScore) {
+    next.score = healthyScore;
+    const capped = bandPosture(healthyScore);
+    if (POSTURE_RANK[capped] < POSTURE_RANK[next.posture]) next.posture = capped;
+  }
+  if (
+    memory.healthyPosture &&
+    POSTURE_RANK[next.posture] > POSTURE_RANK[memory.healthyPosture]
+  ) {
+    next.posture = memory.healthyPosture;
+  }
+  if (next.guardrail_overrides.some((item) => item.id === "G1") && (next.posture === "aggressive" || next.posture === "selective_offense")) {
+    next.posture = "balanced";
+  }
+  return next;
 }
 
 export function refreshPoolDerivedMetrics(payload: DashboardPayload): DashboardPayload {

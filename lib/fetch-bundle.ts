@@ -238,7 +238,7 @@ export function validateSuiRows<T extends { name?: string; tvl?: number }>(
   return { ok: true, data: kept, latencyMs: result.latencyMs, status: result.status };
 }
 
-function validateYieldRows(
+export function validateYieldRows(
   result: FetchResult<{ data: YieldPool[] }>,
 ): FetchResult<{ data: YieldPool[] }> {
   if (!result.ok) return result;

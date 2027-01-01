@@ -174,7 +174,8 @@ describe("review correctness fixes", () => {
   it("rejects malformed overview, price, and Merkl campaign bodies", () => {
     expect(validateOrFail(llamaOverviewSchema, [], "fees").ok).toBe(false);
     expect(validateOrFail(suiPriceSchema, { coins: { "coingecko:sui": { price: "1" } } }, "price").ok).toBe(false);
-    expect(validateOrFail(merklCampaignsSchema, [{ campaignId: "x" }], "merkl").ok).toBe(false);
+    expect(validateOrFail(merklCampaignsSchema, [{ campaignId: "x", amount: "1" }], "merkl").ok).toBe(true);
+    expect(validateOrFail(merklCampaignsSchema, [{ campaignId: 1 }], "merkl").ok).toBe(false);
     expect(() =>
       buildDashboardPayload(
         emptyBundle({

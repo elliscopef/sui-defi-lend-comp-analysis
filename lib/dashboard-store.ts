@@ -5,6 +5,7 @@ import {
   markStale,
   refreshPoolDerivedMetrics,
   rescoreDecisionFromPayload,
+  type DecisionSafetyMemory,
 } from "./build-payload";
 import { fetchAllSources, type FetchBundle } from "./fetch-bundle";
 import type { FetchResult } from "./http";
@@ -64,6 +65,8 @@ export function resetDashboardMemory(): void {
   cache = null;
   inflight = null;
   lastManualAt = 0;
+  memoryAbsence = {};
+  decisionMemory = { healthyScore: null, healthyPosture: null, guardrails: [] };
 }
 
 function sourceEntries(bundle: FetchBundle): Array<[string, FetchResult<unknown>]> {
@@ -237,14 +240,20 @@ async function restorePoolUsdFromStore(payload: DashboardPayload): Promise<Dashb
   const saved = await loadSourceLastGood("poolRows");
   const previousRows = Array.isArray(saved?.data) ? (saved?.data as PoolRow[]) : null;
   if (!previousRows || !payload.sections.pools.data) return payload;
-  const previousPayload = {
-    ...payload,
-    sections: {
-      ...payload.sections,
-      pools: { ...payload.sections.pools, data: previousRows, fetchedAt: saved?.fetchedAt ?? payload.sections.pools.fetchedAt },
-    },
-  };
-  return applyLastGood(payload, previousPayload);
+  // Fill USD on rows that are still displayed. Do not splice pools that the absence check already dropped.
+  payload.sections.pools.data = payload.sections.pools.data.map((row) => {
+    if (row.protocol_id === "navi" || row.supplied_usd.value !== null) return row;
+    const prev = previousRows.find((item) => item.pool_id === row.pool_id);
+    if (!prev || prev.supplied_usd.value === null) return row;
+    return {
+      ...row,
+      supplied_usd: { ...prev.supplied_usd, provenance: "stale" },
+      borrows_usd: prev.borrows_usd.value !== null ? { ...prev.borrows_usd, provenance: "stale" } : row.borrows_usd,
+      net_available_usd:
+        prev.net_available_usd.value !== null ? { ...prev.net_available_usd, provenance: "stale" } : row.net_available_usd,
+    };
+  });
+  return payload;
 }
 
 export function attachStoreHealth(
@@ -298,6 +307,7 @@ async function pull(trigger: "manual" | "auto" | "initial"): Promise<DashboardPa
           refresh: { ...cache.payload.meta.refresh, status: "partial_failure", trigger },
         },
       });
+      stale.decision_engine = { ...stale.decision_engine, confidence: "degraded" };
       cache = { payload: stale, storedAt: Date.now() };
       return stale;
     }
@@ -306,17 +316,69 @@ async function pull(trigger: "manual" | "auto" | "initial"): Promise<DashboardPa
 }
 
 const POOL_ABSENCE_RUNS = 3;
+let memoryAbsence: Record<string, number> = {};
+let decisionMemory: DecisionSafetyMemory = { healthyScore: null, healthyPosture: null, guardrails: [] };
+
+async function loadDecisionMemory(): Promise<DecisionSafetyMemory> {
+  try {
+    const saved = await loadSourceLastGood("decisionSafety");
+    if (saved?.data && typeof saved.data === "object") {
+      const data = saved.data as DecisionSafetyMemory;
+      decisionMemory = {
+        healthyScore: typeof data.healthyScore === "number" ? data.healthyScore : null,
+        healthyPosture: data.healthyPosture ?? null,
+        guardrails: Array.isArray(data.guardrails) ? data.guardrails : [],
+      };
+    }
+  } catch {
+    // Keep the in-memory snapshot when the store is unavailable.
+  }
+  return decisionMemory;
+}
+
+async function saveDecisionMemory(payload: DashboardPayload, previous: DecisionSafetyMemory): Promise<void> {
+  const stale = payload.decision_engine.pillars.some((pillar) =>
+    pillar.sub_metrics.some((item) => item.input_value.provenance === "stale"),
+  );
+  const guardrails = stale
+    ? [
+        ...payload.decision_engine.guardrail_overrides,
+        ...previous.guardrails.filter(
+          (held) => !payload.decision_engine.guardrail_overrides.some((item) => item.id === held.id),
+        ),
+      ]
+    : payload.decision_engine.guardrail_overrides;
+  const next: DecisionSafetyMemory = {
+    healthyScore: stale ? previous.healthyScore : payload.decision_engine.score,
+    healthyPosture: stale ? previous.healthyPosture : payload.decision_engine.posture,
+    guardrails,
+  };
+  decisionMemory = next;
+  try {
+    await saveSourceLastGood("decisionSafety", next, new Date().toISOString());
+  } catch {
+    // Memory still holds the guardrail until the store recovers.
+  }
+}
 
 async function dropAbsentPools(
   merged: DashboardPayload,
-  fresh: DashboardPayload,
+  freshIds: Set<string>,
   fetched: FetchBundle,
-): Promise<DashboardPayload> {
+): Promise<{ payload: DashboardPayload; degraded: boolean }> {
   const healthy = fetched.yields.ok && fetched.naviPools.ok && fetched.onchainPools.ok;
-  if (!healthy || !merged.sections.pools.data || !fresh.sections.pools.data) return merged;
-  const freshIds = new Set(fresh.sections.pools.data.map((row) => row.pool_id));
-  const saved = await loadSourceLastGood("poolAbsence");
-  const counts = (saved?.data && typeof saved.data === "object" ? saved.data : {}) as Record<string, number>;
+  if (!healthy || !merged.sections.pools.data) return { payload: merged, degraded: false };
+  let degraded = false;
+  let counts = memoryAbsence;
+  try {
+    const saved = await loadSourceLastGood("poolAbsence");
+    if (saved?.data && typeof saved.data === "object") {
+      counts = saved.data as Record<string, number>;
+    }
+  } catch {
+    degraded = true;
+    counts = memoryAbsence;
+  }
   const next: Record<string, number> = {};
   const kept = merged.sections.pools.data.filter((row) => {
     if (freshIds.has(row.pool_id)) return true;
@@ -325,9 +387,14 @@ async function dropAbsentPools(
     next[row.pool_id] = count;
     return true;
   });
-  await saveSourceLastGood("poolAbsence", next, new Date().toISOString());
+  memoryAbsence = next;
+  try {
+    await saveSourceLastGood("poolAbsence", next, new Date().toISOString());
+  } catch {
+    degraded = true;
+  }
   merged.sections.pools.data = kept;
-  return merged;
+  return { payload: merged, degraded };
 }
 
 async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promise<DashboardPayload> {
@@ -399,8 +466,11 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
       storeStatus = "degraded";
     }
   }
+  const freshPoolIds = new Set((fresh.sections.pools.data ?? []).map((row) => row.pool_id));
   let merged = finalizeStatus(applyUserIndex(applyLastGood(fresh, previous)), previous);
-  merged = await dropAbsentPools(merged, fresh, fetched);
+  const absence = await dropAbsentPools(merged, freshPoolIds, fetched);
+  merged = absence.payload;
+  if (absence.degraded) storeStatus = "degraded";
   try {
     merged = await restorePoolUsdFromStore(merged);
     const competitorUsdReady = (merged.sections.pools.data ?? [])
@@ -413,9 +483,11 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
     storeStatus = "degraded";
   }
   merged = refreshPoolDerivedMetrics(merged);
+  const safety = await loadDecisionMemory();
   if (merged.meta.served_from_last_good || Object.values(merged.sections).some((section) => section.status === "degraded")) {
-    merged = rescoreDecisionFromPayload(merged);
+    merged = rescoreDecisionFromPayload(merged, safety);
   }
+  await saveDecisionMemory(merged, safety);
   merged = attachStoreHealth(merged, storeStatus, fetchedAt);
   cache = { payload: merged, storedAt: Date.now() };
   return merged;
