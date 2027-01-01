@@ -365,11 +365,24 @@ async function loadDecisionMemory(): Promise<{ memory: DecisionSafetyMemory; deg
   }
 }
 
+/**
+ * p4b (NAVI subsidy-to-revenue) is normally unavailable on a healthy run because
+ * NAVI native subsidy is not a confirmed Merkl daily burn. Every other decision
+ * input is present on a healthy real payload. A null value outside this list,
+ * or any stale/restored input, blocks saving the healthy baseline.
+ */
+const ALLOW_MISSING_DECISION_INPUTS = new Set(["p4b"]);
+
 function decisionInputsComplete(payload: DashboardPayload): boolean {
+  if (payload.meta.served_from_last_good) return false;
   const inputsComplete = payload.decision_engine.pillars.every((pillar) =>
     pillar.sub_metrics.every((item) => {
       const provenance = item.input_value.provenance;
-      return item.input_value.value !== null && (provenance === "live" || provenance === "estimated");
+      if (provenance === "stale") return false;
+      if (item.input_value.value === null || provenance === "unavailable") {
+        return ALLOW_MISSING_DECISION_INPUTS.has(item.id);
+      }
+      return provenance === "live" || provenance === "estimated";
     }),
   );
   const feesFresh = (payload.sections.protocols.data ?? []).every(
@@ -554,7 +567,8 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
   if (
     (merged.sections.macro.data === null ||
       merged.sections.macro.data.stablecoin_30d_pct.value === null ||
-      merged.sections.macro.data.net_bridge_flow_30d_usd.value === null) &&
+      merged.sections.macro.data.net_bridge_flow_30d_usd.value === null ||
+      merged.sections.macro.data.chain_tvl_30d_pct.value === null) &&
     merged.overallStatus === "ok"
   ) {
     merged.overallStatus = "partial";

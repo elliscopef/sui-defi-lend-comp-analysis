@@ -214,12 +214,9 @@ describe("SENTINEL round 8 macro and baseline", () => {
   it("a revenue-only outage does not overwrite the saved healthy score", async () => {
     h.fetchAllSources.mockResolvedValueOnce(healthyBundle());
     const healthy = (await getDashboard({})).payload;
-    const baselineScore = healthy.decision_engine.score ?? 60.4;
-    await saveSourceLastGood(
-      "decisionSafety",
-      { healthyScore: baselineScore, healthyPosture: healthy.decision_engine.posture, guardrails: [] },
-      new Date().toISOString(),
-    );
+    const savedHealthy = await loadSourceLastGood("decisionSafety");
+    const baselineScore = (savedHealthy?.data as { healthyScore: number | null } | undefined)?.healthyScore ?? null;
+    expect(baselineScore).toBe(healthy.decision_engine.score);
 
     const outage = healthyBundle();
     outage.revenue = fail("revenue 503");

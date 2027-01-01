@@ -518,6 +518,7 @@ export function scoreDecisionEngine(inputs: DecisionInputs): DecisionEngine {
     inputs.stablecoin30dPct.provenance === "stale" ||
     inputs.bridgeFlow30dUsd.provenance === "stale";
   if (g1InputMissing) confidence = "degraded";
+  if (chainTvl30dPct === null || inputs.chainTvl30dPct.provenance === "stale") confidence = "degraded";
 
   const guardrail_overrides: DecisionEngine["guardrail_overrides"] = [];
   if (
@@ -537,7 +538,7 @@ export function scoreDecisionEngine(inputs: DecisionInputs): DecisionEngine {
   } else if (g1InputMissing && (posture === "aggressive" || posture === "selective_offense")) {
     posture = "balanced";
     guardrail_overrides.push({
-      id: "G1",
+      id: "G1-missing",
       reason: "G1 guardrail input missing or stale — posture capped at BALANCED.",
       capped_to: "balanced",
     });

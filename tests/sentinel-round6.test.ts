@@ -252,6 +252,18 @@ describe("B1 unavailable store serves fresh data", () => {
           child.kill("SIGTERM");
         }
       }
+      const stopped = await new Promise<boolean>((resolve) => {
+        if (child.exitCode !== null) {
+          resolve(true);
+          return;
+        }
+        const timer = setTimeout(() => resolve(child.exitCode !== null || child.killed), 5_000);
+        child.once("exit", () => {
+          clearTimeout(timer);
+          resolve(true);
+        });
+      });
+      expect(stopped).toBe(true);
     }
   }, 240_000);
 });

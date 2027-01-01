@@ -215,7 +215,9 @@ export function buildDashboardPayload(
       : [];
   const stables =
     bundle.stablecoins.ok && Array.isArray(bundle.stablecoins.data) ? bundle.stablecoins.data : [];
-  if (bundle.historicalChainTvl.ok && !Array.isArray(bundle.historicalChainTvl.data)) {
+  if (!bundle.historicalChainTvl.ok) {
+    warningsMacro.push(`historicalChainTvl: ${bundle.historicalChainTvl.error}`);
+  } else if (!Array.isArray(bundle.historicalChainTvl.data)) {
     warningsMacro.push("historicalChainTvl malformed: expected an array");
   }
   if (bundle.stablecoins.ok && !Array.isArray(bundle.stablecoins.data)) {
@@ -1822,7 +1824,16 @@ function applyDecisionSafety(
   ) {
     next.posture = memory.healthyPosture;
   }
-  if (next.guardrail_overrides.some((item) => item.id === "G1") && (next.posture === "aggressive" || next.posture === "selective_offense")) {
+  if (
+    next.guardrail_overrides.some((item) => item.id === "G1" || item.id === "G1-missing") &&
+    (next.posture === "aggressive" || next.posture === "selective_offense")
+  ) {
+    next.posture = "balanced";
+  }
+  const staleOrRestored =
+    payload.meta.served_from_last_good ||
+    next.pillars.some((pillar) => pillar.sub_metrics.some((item) => item.input_value.provenance === "stale"));
+  if (memory.healthyScore === null && staleOrRestored && (next.posture === "aggressive" || next.posture === "selective_offense")) {
     next.posture = "balanced";
   }
   return next;
