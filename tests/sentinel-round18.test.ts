@@ -26,7 +26,7 @@ import { readRequiredIdOverrides, SUILEND_SSUI_YIELD_POOL_ID } from "../lib/requ
 import { emptyUserIndexSnapshot } from "../lib/user-index/scan";
 
 function liveBundle(): FetchBundle {
-  const bundle = JSON.parse(readFileSync("tests/fixtures/live-2027-01-01-bundle.json", "utf8")) as FetchBundle;
+  const bundle = JSON.parse(readFileSync("tests/fixtures/r17-captured-payload.json", "utf8")) as FetchBundle;
   bundle.wormhole7d = coerceWormholeVolumes(bundle.wormhole7d, "wormhole 7d");
   bundle.wormhole30d = coerceWormholeVolumes(bundle.wormhole30d, "wormhole 30d");
   return bundle;
@@ -230,7 +230,7 @@ describe("SENTINEL round 18 required pools and overrides", () => {
   });
 
   it("coerces Wormhole decimal strings through the adapter and saves the live score", async () => {
-    const bundle = JSON.parse(readFileSync("tests/fixtures/live-2027-01-01-bundle.json", "utf8")) as FetchBundle;
+    const bundle = JSON.parse(readFileSync("tests/fixtures/r17-captured-payload.json", "utf8")) as FetchBundle;
     expect(bundle.wormhole7d.ok).toBe(true);
     if (!bundle.wormhole7d.ok || !bundle.wormhole30d.ok) throw new Error("wormhole");
     const seven = structuredClone(bundle.wormhole7d.data);

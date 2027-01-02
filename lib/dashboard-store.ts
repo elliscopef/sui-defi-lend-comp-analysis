@@ -726,12 +726,14 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
 
 async function buildFreshPayloadUncommitted(trigger: "manual" | "auto" | "initial"): Promise<DashboardPayload> {
   const rawFetched = await fetchAllSources();
+  await new Promise((resolve) => setImmediate(resolve));
   const aged = await trackRequiredAbsence(rawFetched, await loadRequiredAbsence());
   const freshPriceCoins =
     rawFetched.coinPrices.ok && rawFetched.coinPrices.data && typeof rawFetched.coinPrices.data === "object"
       ? Object.keys(rawFetched.coinPrices.data)
       : [];
   const fetched = rejectEmptySources(rawFetched);
+  await new Promise((resolve) => setImmediate(resolve));
   const fetchedAt = new Date().toISOString();
   registryHealthy = false;
   let storeStatus: "live" | "degraded" = "live";

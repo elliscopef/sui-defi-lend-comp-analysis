@@ -78,6 +78,7 @@ export async function replayFetch(input: RequestInfo | URL, init?: RequestInit):
     }
     responseText.set(hit, payload);
   }
+  if (payload.length > 200_000) await new Promise((resolve) => setImmediate(resolve));
   return new Response(payload, { status: hit.status, headers: { "content-type": "application/json" } });
 }
 

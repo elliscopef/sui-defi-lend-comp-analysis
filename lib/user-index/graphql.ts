@@ -78,6 +78,7 @@ export async function graphqlQuery<T>(
         throw new Error(`HTTP ${res.status} ${res.statusText}`.trim());
       }
       const json = (await res.json()) as T & { errors?: Array<{ message?: string }>; data?: unknown };
+      if (process.env.HTTP_REPLAY_DIR?.trim()) await new Promise((resolve) => setImmediate(resolve));
       if (!json || typeof json !== "object" || json.data === null || typeof json.data !== "object") {
         lastError = "GraphQL response malformed";
         if (attempt + 1 < attempts) await sleep(300 * 2 ** attempt);
