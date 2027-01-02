@@ -30,6 +30,9 @@ export async function sql<T = Record<string, unknown>>(
 }
 
 function ensureLocalWorker(): void {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("DATABASE_URL is not set: production last-good storage requires the app Postgres database");
+  }
   if (cache.dbWorker) return;
   const worker = new Worker(new URL("./pglite-worker.mjs", import.meta.url), {
     workerData: { dataDir: process.env.VITEST === "true" ? null : ".pglite" },
@@ -70,6 +73,9 @@ function localQuery<T>(text: string, params: unknown[] = [], kind: "query" | "ex
 }
 
 export function localBatch(steps: Array<{ kind: "query" | "exec"; text: string; params?: unknown[] }>): Promise<unknown[][]> {
+  if (process.env.NODE_ENV === "production") {
+    return Promise.reject(new Error("DATABASE_URL is not set: production last-good storage requires the app Postgres database"));
+  }
   if ((process.env.DATABASE_URL?.trim() ?? "") !== "") {
     return Promise.reject(new Error("local batch requires the embedded database"));
   }
