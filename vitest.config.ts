@@ -7,7 +7,6 @@ export default defineConfig({
     include: ["tests/**/*.test.ts", "tests/**/*.test.tsx"],
     globalSetup: ["tests/global-setup.ts"],
     setupFiles: ["tests/setup-event-loop.ts"],
-    maxWorkers: 2,
   },
   esbuild: {
     jsx: "automatic",

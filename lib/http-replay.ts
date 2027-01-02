@@ -1,6 +1,5 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Worker } from "node:worker_threads";
 import { assertNoReplayInProduction } from "./replay-guard";
 
 interface RecordedCall {
@@ -86,50 +85,11 @@ function recordedText(hit: RecordedCall): string {
   return payload;
 }
 
-let parseWorker: Worker | null = null;
-let parseSeq = 0;
-const parsePending = new Map<number, { resolve: (data: unknown) => void; reject: (error: Error) => void }>();
-
-function parseInWorker(path: string): Promise<unknown> {
-  if (!parseWorker) {
-    parseWorker = new Worker(new URL("./replay-parse-worker.mjs", import.meta.url));
-    parseWorker.on("message", (message: { id: number; data?: unknown; error?: string }) => {
-      const pending = parsePending.get(message.id);
-      if (!pending) return;
-      parsePending.delete(message.id);
-      if (message.error) pending.reject(new Error(message.error));
-      else pending.resolve(message.data);
-    });
-    parseWorker.on("error", (error) => {
-      for (const pending of parsePending.values()) pending.reject(error);
-      parsePending.clear();
-      parseWorker = null;
-    });
-    parseWorker.on("exit", (code) => {
-      if (parsePending.size === 0) return;
-      for (const pending of parsePending.values()) pending.reject(new Error(`Replay parse worker exited with code ${code}`));
-      parsePending.clear();
-      parseWorker = null;
-    });
-  }
-  const id = ++parseSeq;
-  return new Promise((resolve, reject) => {
-    parsePending.set(id, { resolve, reject });
-    parseWorker?.postMessage({ id, path });
-  });
-}
-
 export async function replayParsed(input: RequestInfo | URL, init?: RequestInit): Promise<{ status: number; data: unknown }> {
   const hit = recordedHit(input, init);
   let data = parsedResponses.get(hit);
   if (data === undefined) {
-    const dir = process.env.HTTP_REPLAY_DIR?.trim();
-    const splitPath = typeof hit.response === "string" && dir ? join(dir, "split", hit.response) : null;
-    if (splitPath && existsSync(splitPath) && statSync(splitPath).size > 1_000_000) {
-      data = await parseInWorker(splitPath);
-    } else {
-      data = JSON.parse(recordedText(hit)) as unknown;
-    }
+    data = JSON.parse(recordedText(hit)) as unknown;
     parsedResponses.set(hit, data);
   }
   return { status: hit.status, data };

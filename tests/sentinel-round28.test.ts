@@ -20,7 +20,7 @@ vi.mock("../lib/fetch-bundle", async (importOriginal) => ({
 
 import { getDashboard, resetDashboardMemory, resetRefreshCooldownForTests } from "../lib/dashboard-store";
 import { resetLocalDbForTests, sql } from "../lib/db";
-import { resetLastGoodMemory } from "../lib/last-good-store";
+import { failNextLastGoodCommitForTests, loadSourceLastGood, resetLastGoodMemory } from "../lib/last-good-store";
 
 function positiveMacro(bundle: FetchBundle): FetchBundle {
   if (bundle.stablecoins.ok) {
@@ -130,6 +130,105 @@ describe("SENTINEL round 28 cache after a failed write", () => {
     expect(restored.decision_engine.score).toBe(79.9);
     expect(restored.decision_engine.posture).toBe("aggressive");
     expect(restored.meta.last_good_store?.status).toBe("live");
+    expect(restored.decision_engine.score).toBe(79.9);
+  });
+
+  it("rolls back content when the freshness write fails, including in-flight reads", async () => {
+    const original = positiveMacro(realShapedBundle());
+    h.fetchAllSources.mockResolvedValue(original);
+    const healthy = (await getDashboard({})).payload;
+    expect(healthy.overallStatus).toBe("ok");
+    const before = await sql<{ payload: string }>(
+      "select payload::text as payload from source_last_good where source_key = 'stablecoins'",
+    );
+    const memoryBefore = await loadSourceLastGood("stablecoins");
+
+    const changed = positiveMacro(realShapedBundle());
+    if (changed.stablecoins.ok) {
+      changed.stablecoins = {
+        ...changed.stablecoins,
+        data: changed.stablecoins.data.map((row, index) =>
+          index === 0 ? { ...row, totalCirculatingUSD: { peggedUSD: 55 } } : row,
+        ),
+      };
+    }
+    h.fetchAllSources.mockImplementation(
+      () => new Promise((resolve) => setTimeout(() => resolve(changed), 40)),
+    );
+    failNextLastGoodCommitForTests("freshness");
+
+    const refreshFirst = getDashboard({ refresh: true });
+    const joinedRefresh = getDashboard({ refresh: true });
+    const [failedRefresh, inFlightRead] = await Promise.all([refreshFirst, joinedRefresh]);
+    expect(failedRefresh.payload.overallStatus).not.toBe("ok");
+    expect(failedRefresh.payload.decision_engine.score).not.toBe(79.9);
+    expect(inFlightRead.payload.overallStatus).not.toBe("ok");
+    expect(inFlightRead.payload.decision_engine.posture).not.toBe("aggressive");
+
+    h.fetchAllSources.mockResolvedValue(original);
+    resetRefreshCooldownForTests();
+    await sql("drop trigger if exists fail_freshness_write on source_freshness").catch(() => undefined);
+    const healthyAgain = (await getDashboard({ refresh: true })).payload;
+    expect(healthyAgain.overallStatus).toBe("ok");
+
+    const readFirst = getDashboard({});
+    h.fetchAllSources.mockImplementation(
+      () => new Promise((resolve) => setTimeout(() => resolve(changed), 40)),
+    );
+    failNextLastGoodCommitForTests("freshness");
+    resetRefreshCooldownForTests();
+    const refreshAfterReadStarted = getDashboard({ refresh: true });
+    const [earlierRead, secondFailure] = await Promise.all([readFirst, refreshAfterReadStarted]);
+    expect(earlierRead.payload.overallStatus).toBe("ok");
+    expect(secondFailure.payload.overallStatus).not.toBe("ok");
+    expect((await getDashboard({})).payload.overallStatus).not.toBe("ok");
+
+    const after = await sql<{ payload: string }>(
+      "select payload::text as payload from source_last_good where source_key = 'stablecoins'",
+    );
+    expect(after[0]?.payload).toBe(before[0]?.payload);
+    const memoryAfter = await loadSourceLastGood("stablecoins");
+    expect(JSON.stringify(memoryAfter?.data)).toBe(JSON.stringify(memoryBefore?.data));
+
+    h.fetchAllSources.mockResolvedValue(original);
+    resetRefreshCooldownForTests();
+    const originalAgain = (await getDashboard({ refresh: true })).payload;
+    const stored = await sql<{ payload: Array<{ totalCirculatingUSD?: { peggedUSD?: number } }> }>(
+      "select payload from source_last_good where source_key = 'stablecoins'",
+    );
+    expect(stored[0]?.payload[0]?.totalCirculatingUSD?.peggedUSD).not.toBe(55);
+    if (originalAgain.overallStatus === "ok") {
+      expect(stored[0]?.payload[0]?.totalCirculatingUSD?.peggedUSD).toBe(
+        (memoryBefore?.data as Array<{ totalCirculatingUSD?: { peggedUSD?: number } }>)[0]?.totalCirculatingUSD?.peggedUSD,
+      );
+    }
+
+    const retried = (await getDashboard({ refresh: true })).payload;
+    expect(retried.meta.last_good_store?.status).toBe("live");
+    const fresh = await sql<{ n: number }>(
+      "select count(*)::int as n from source_freshness where source_key = 'stablecoins'",
+    );
+    expect(fresh[0]?.n).toBe(1);
+  });
+
+  it("ignores a freshness timestamp whose fingerprint does not match after restart", async () => {
+    h.fetchAllSources.mockResolvedValue(positiveMacro(realShapedBundle()));
+    await getDashboard({ refresh: true });
+    await sql(
+      `update source_freshness
+          set fetched_at = '2020-01-01T00:00:00Z',
+              content_fingerprint = 'stale-fingerprint'
+        where source_key = 'stablecoins'`,
+    );
+    resetLastGoodMemory();
+    const loaded = await loadSourceLastGood("stablecoins");
+    expect(loaded?.fetchedAt.startsWith("2020-01-01")).toBe(false);
+    const content = await sql<{ fetched_at: string }>(
+      "select fetched_at::text as fetched_at from source_last_good where source_key = 'stablecoins'",
+    );
+    expect(new Date(loaded!.fetchedAt).toISOString().slice(0, 19)).toBe(
+      new Date(content[0]!.fetched_at).toISOString().slice(0, 19),
+    );
   });
 
   it("does not rewrite poolRows when only freshness changes", async () => {

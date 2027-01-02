@@ -259,7 +259,8 @@ export function validateYieldRows(
     return { ok: false, error: "yields malformed: expected data array", latencyMs: result.latencyMs, status: result.status };
   }
   const kept: YieldPool[] = [];
-  let filteredCount = 0;
+  const prefiltered = (result.data as { filteredCount?: unknown }).filteredCount;
+  let filteredCount = typeof prefiltered === "number" && Number.isFinite(prefiltered) ? prefiltered : 0;
   let malformedCount = 0;
   const droppedRequired: string[] = [];
   const requiredPools = new Set<string>(REQUIRED_YIELD_POOL_IDS);

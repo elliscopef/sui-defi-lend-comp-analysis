@@ -33,7 +33,7 @@ const memory = new Map<string, LastGoodRecord>();
 const committedFingerprints = new Map<string, string>();
 let refreshBuffer: Map<string, PendingWrite> | null = null;
 let failNextCommit = false;
-let failCommitMode: "before" | "mid" | "commit" | null = null;
+let failCommitMode: "before" | "mid" | "commit" | "freshness" | null = null;
 
 onSourceModeChange(() => {
   for (const [key, record] of memory) {
@@ -47,7 +47,7 @@ export function resetLastGoodMemory(): void {
   refreshBuffer = null;
 }
 
-export function failNextLastGoodCommitForTests(mode: "before" | "mid" | "commit" = "before"): void {
+export function failNextLastGoodCommitForTests(mode: "before" | "mid" | "commit" | "freshness" = "before"): void {
   if (process.env.VITEST !== "true") throw new Error("commit failure injection is test-only");
   failNextCommit = true;
   failCommitMode = mode;
@@ -61,65 +61,45 @@ export function abortRefreshWrites(): void {
   refreshBuffer = null;
 }
 
-async function commitRows(rows: Array<[string, PendingWrite]>): Promise<void> {
-  const mode = failNextCommit ? failCommitMode : null;
-  if (failNextCommit) {
-    failNextCommit = false;
-    failCommitMode = null;
-  }
-  if (mode === "before") throw new Error("injected last-good commit failure");
-  if (rows.length === 0) return;
-  await withSqlTransaction(async () => {
-    const params: unknown[] = [];
-    const values = rows.map(([key, row], index) => {
-      params.push(key, row.serialized, row.fetchedAt, row.fingerprint);
-      const base = index * 4;
-      return `($${base + 1}, $${base + 2}::jsonb, $${base + 3}::timestamptz, now(), $${base + 4})`;
-    });
-    if (mode === "mid") {
-      const [key, row] = rows[0];
-      await sql(
-        `insert into source_last_good (source_key, payload, fetched_at, updated_at, content_fingerprint)
-         values ($1, $2::jsonb, $3::timestamptz, now(), $4)
-         on conflict (source_key) do update
-           set payload = excluded.payload,
-               fetched_at = excluded.fetched_at,
-               content_fingerprint = excluded.content_fingerprint,
-               updated_at = now()`,
-        [key, row.serialized, row.fetchedAt, row.fingerprint],
-      );
-      throw new Error("injected last-good commit failure");
-    }
-    await sql(
-      `insert into source_last_good (source_key, payload, fetched_at, updated_at, content_fingerprint)
-       values ${values.join(",")}
-       on conflict (source_key) do update
-         set payload = excluded.payload,
-             fetched_at = excluded.fetched_at,
-             content_fingerprint = excluded.content_fingerprint,
-             updated_at = now()`,
-      params,
-    );
-    if (mode === "commit") throw new Error("injected last-good commit failure");
-  });
-}
-
 function rememberCommitted(key: string, row: PendingWrite): void {
   memory.set(key, { data: row.data, fetchedAt: row.fetchedAt, sourceMode: row.sourceMode });
   committedFingerprints.set(key, row.fingerprint);
 }
 
-async function commitFreshness(rows: Array<[string, PendingWrite]>): Promise<void> {
+async function writeFreshness(rows: Array<[string, PendingWrite]>): Promise<void> {
   if (rows.length === 0) return;
   const params: unknown[] = [];
   const values = rows.map(([key, row], index) => {
-    params.push(key, row.fetchedAt);
-    return `($${index * 2 + 1}, $${index * 2 + 2}::timestamptz)`;
+    params.push(key, row.fetchedAt, row.fingerprint);
+    const base = index * 3;
+    return `($${base + 1}, $${base + 2}::timestamptz, $${base + 3})`;
   });
   await sql(
-    `insert into source_freshness (source_key, fetched_at)
+    `insert into source_freshness (source_key, fetched_at, content_fingerprint)
      values ${values.join(",")}
-     on conflict (source_key) do update set fetched_at = excluded.fetched_at`,
+     on conflict (source_key) do update
+       set fetched_at = excluded.fetched_at,
+           content_fingerprint = excluded.content_fingerprint`,
+    params,
+  );
+}
+
+async function writeChangedRows(rows: Array<[string, PendingWrite]>): Promise<void> {
+  if (rows.length === 0) return;
+  const params: unknown[] = [];
+  const values = rows.map(([key, row], index) => {
+    params.push(key, row.serialized, row.fetchedAt, row.fingerprint);
+    const base = index * 4;
+    return `($${base + 1}, $${base + 2}::jsonb, $${base + 3}::timestamptz, now(), $${base + 4})`;
+  });
+  await sql(
+    `insert into source_last_good (source_key, payload, fetched_at, updated_at, content_fingerprint)
+     values ${values.join(",")}
+     on conflict (source_key) do update
+       set payload = excluded.payload,
+           fetched_at = excluded.fetched_at,
+           content_fingerprint = excluded.content_fingerprint,
+           updated_at = now()`,
     params,
   );
 }
@@ -128,10 +108,24 @@ export async function commitRefreshWrites(): Promise<void> {
   const buffer = refreshBuffer;
   refreshBuffer = null;
   if (!buffer || buffer.size === 0) return;
+  const mode = failNextCommit ? failCommitMode : null;
+  if (failNextCommit) {
+    failNextCommit = false;
+    failCommitMode = null;
+  }
+  if (mode === "before") throw new Error("injected last-good commit failure");
   const changed = [...buffer.entries()].filter(([key, row]) => committedFingerprints.get(key) !== row.fingerprint);
   const unchanged = [...buffer.entries()].filter(([key, row]) => committedFingerprints.get(key) === row.fingerprint);
-  await commitRows(changed);
-  await commitFreshness(unchanged);
+  await withSqlTransaction(async () => {
+    if (mode === "mid" && changed.length > 0) {
+      await writeChangedRows(changed.slice(0, 1));
+      throw new Error("injected last-good commit failure");
+    }
+    await writeChangedRows(changed);
+    if (mode === "freshness") throw new Error("injected freshness write failure");
+    await writeFreshness([...changed, ...unchanged]);
+    if (mode === "commit") throw new Error("injected last-good commit failure");
+  });
   for (const [key, row] of buffer.entries()) rememberCommitted(key, row);
 }
 
@@ -150,11 +144,16 @@ export async function saveSourceLastGood(key: string, data: unknown, fetchedAt: 
     return;
   }
   if (committedFingerprints.get(key) === fingerprint) {
-    await commitFreshness([[key, pending]]);
+    await withSqlTransaction(async () => {
+      await writeFreshness([[key, pending]]);
+    });
     rememberCommitted(key, pending);
     return;
   }
-  await commitRows([[key, pending]]);
+  await withSqlTransaction(async () => {
+    await writeChangedRows([[key, pending]]);
+    await writeFreshness([[key, pending]]);
+  });
   rememberCommitted(key, pending);
 }
 
@@ -175,10 +174,18 @@ export async function loadSourceLastGood(key: string): Promise<LastGoodRecord | 
     return cached;
   }
   if (mode === "replay") return null;
-  const rows = await sql<{ payload: unknown; fetched_at: string | Date; content_fingerprint: string | null }>(
+  const rows = await sql<{
+    payload: unknown;
+    content_fetched_at: string | Date;
+    content_fingerprint: string | null;
+    fresh_fetched_at: string | Date | null;
+    fresh_fingerprint: string | null;
+  }>(
     `select p.payload,
-            coalesce(f.fetched_at, p.fetched_at) as fetched_at,
-            p.content_fingerprint
+            p.fetched_at as content_fetched_at,
+            p.content_fingerprint,
+            f.fetched_at as fresh_fetched_at,
+            f.content_fingerprint as fresh_fingerprint
        from source_last_good p
        left join source_freshness f on f.source_key = p.source_key
       where p.source_key = $1`,
@@ -186,13 +193,16 @@ export async function loadSourceLastGood(key: string): Promise<LastGoodRecord | 
   );
   const row = rows[0];
   if (!row) return null;
+  const fingerprint = row.content_fingerprint ?? contentFingerprint(row.payload);
+  const freshMatches = row.fresh_fingerprint != null && row.fresh_fingerprint === fingerprint && row.fresh_fetched_at != null;
+  const fetched = freshMatches ? row.fresh_fetched_at : row.content_fetched_at;
   const record: LastGoodRecord = {
     data: row.payload,
-    fetchedAt: typeof row.fetched_at === "string" ? row.fetched_at : row.fetched_at.toISOString(),
+    fetchedAt: typeof fetched === "string" ? fetched : fetched!.toISOString(),
     sourceMode: "live",
   };
   memory.set(key, record);
-  committedFingerprints.set(key, row.content_fingerprint ?? contentFingerprint(row.payload));
+  committedFingerprints.set(key, fingerprint);
   return record;
 }
 
