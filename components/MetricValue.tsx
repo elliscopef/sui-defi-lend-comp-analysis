@@ -13,7 +13,7 @@ export function MetricValue({
 }: {
   metric: Metric | null | undefined;
   privacy: boolean;
-  kind?: "usd" | "sui" | "pct" | "pctPlain" | "pp" | "count" | "ratio" | "days" | "price";
+  kind?: "usd" | "sui" | "pct" | "pctPlain" | "pp" | "count" | "ratio" | "days" | "price" | "token";
   showPill?: boolean;
   className?: string;
 }) {
@@ -27,7 +27,16 @@ export function MetricValue({
       {showPill ? (
         <ProvenancePill
           provenance={provenance}
-          title={metric?.reason ?? metric?.method ?? undefined}
+          title={
+            [
+              metric?.source ? `Source: ${metric.source}` : null,
+              metric?.as_of_utc ? `Fetched: ${metric.as_of_utc}` : null,
+              metric?.method,
+              metric?.reason,
+            ]
+              .filter(Boolean)
+              .join(" · ") || undefined
+          }
         />
       ) : null}
     </span>

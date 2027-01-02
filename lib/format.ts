@@ -45,7 +45,7 @@ export function formatRatio(value: number): string {
 export function formatMetric(
   m: Metric | null | undefined,
   privacy: boolean,
-  kind: "usd" | "sui" | "pct" | "pctPlain" | "pp" | "count" | "ratio" | "days" | "price" = "usd",
+  kind: "usd" | "sui" | "pct" | "pctPlain" | "pp" | "count" | "ratio" | "days" | "price" | "token" = "usd",
 ): { text: string; unavailable: boolean } {
   if (!m) return { text: "—", unavailable: true };
   return displayMetricValue(m.value, (n) => {
@@ -67,6 +67,8 @@ export function formatMetric(
         return formatPp(n);
       case "count":
         return formatCount(n);
+      case "token":
+        return n.toLocaleString("en-US", { maximumFractionDigits: 4 });
       case "ratio":
         return formatRatio(n);
       case "days":

@@ -1,4 +1,5 @@
 export type Provenance = "live" | "estimated" | "stale" | "unavailable";
+export type SourceStatus = "live" | "stale" | "partial" | "unavailable";
 export type SourceKey =
   | "navi_mcp"
   | "defillama"
@@ -10,7 +11,7 @@ export type SourceKey =
 
 export type ProtocolId = "navi" | "suilend" | "fluid" | "current";
 export type AssetClass = "usdc" | "usdsui" | "sui" | "lst" | "btc" | "other";
-export type Unit = "usd" | "sui" | "pct" | "pp" | "count" | "ratio" | "days";
+export type Unit = "usd" | "sui" | "pct" | "pp" | "count" | "ratio" | "days" | "token";
 
 export interface Metric {
   value: number | null;
@@ -35,7 +36,7 @@ export interface SectionResult<T> {
 export interface SourceHealth {
   key: SourceKey | string;
   name: string;
-  status: Provenance;
+  status: SourceStatus;
   last_success_utc: string | null;
   cache_age_s: number;
   latency_ms: number;
@@ -139,9 +140,10 @@ export interface SubsidyCampaign {
   name: string;
   target_pool: string;
   side: "supply" | "borrow";
-  status: "active" | "ended" | "upcoming";
-  start_utc: string;
-  end_utc: string;
+  /** "unknown" when the upstream end timestamp is malformed; such campaigns are listed but never counted as active. */
+  status: "active" | "ended" | "upcoming" | "unknown";
+  start_utc: string | null;
+  end_utc: string | null;
   days_remaining: Metric;
   daily_burn_sui: Metric;
   daily_burn_usd: Metric;
@@ -176,10 +178,20 @@ export interface PoolRow {
   asset_class: AssetClass;
   pool_label: string;
   pool_meta: string | null;
+  /** On-chain coin type used to price a competitor row; lets a per-coin price fallback mark only this row stale. */
+  coin_type?: string | null;
   supplied_usd: Metric;
   borrows_usd: Metric;
+  net_available_usd: Metric;
+  supplied_native: Metric;
+  borrowed_native: Metric;
+  net_available_native: Metric;
+  llama_tvl_usd: Metric;
+  tvl_variance_pct: Metric;
+  liquidity_basis: "gross_supplied";
   utilization_pct: Metric;
   base_supply_apy_pct: Metric;
+  underlying_yield_apy_pct: Metric;
   incentive_supply_apy_pct: Metric;
   total_supply_apy_pct: Metric;
   base_borrow_apy_pct: Metric;
@@ -257,6 +269,19 @@ export interface DashboardPayload {
       cooldown_remaining_ms?: number;
     };
     sources: SourceHealth[];
+    notes?: string[];
+    required_id_overrides?: Array<{ id: string; action: "retired"; reason: string }>;
+    required_id_override_error?: string | null;
+    runtime_flags?: string[];
+    source_mode?: "live" | "replay";
+    served_from_last_good?: boolean;
+    last_good_utc?: string | null;
+    last_good_store?: {
+      durable: boolean;
+      kind: "postgres" | "pglite-file" | "pglite-memory" | "unavailable";
+      status: "live" | "degraded";
+      saved_at_utc: string | null;
+    };
   };
   sections: {
     macro: SectionResult<SuiMacroData>;
@@ -266,6 +291,34 @@ export interface DashboardPayload {
     users: SectionResult<UserCountMatrix>;
   };
   decision_engine: DecisionEngine;
+  war_room?: {
+    /** Σ NAVI pool supplied USD × supply incentive APY ÷ 100 ÷ 365. Estimate from pool rows, not a reported budget. */
+    navi_native_daily_incentive_usd?: Metric;
+    fluid_merkl: {
+      budget_sui: number | null;
+      end_utc: string | null;
+      mismatch: boolean;
+      note: string;
+    };
+    cliffs: Array<{
+      campaign_id: string;
+      protocol_id: string;
+      name: string;
+      target_pool: string;
+      end_utc: string;
+      days_remaining: number | null;
+      post_cliff_apy_pct: number | null;
+      formula: string;
+    }>;
+  };
+  strategy_inputs?: {
+    navi_tvl_usd: number | null;
+    navi_tvl_share_pct: number | null;
+    navi_incentive_apy_pct: number | null;
+    competitor_incentive_share_pct: number | null;
+    nearest_cliff_days: number | null;
+    navi_core_utilization_pct: number | null;
+  };
 }
 
 export interface UserCountMatrix {

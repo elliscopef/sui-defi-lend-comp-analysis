@@ -36,6 +36,10 @@ yarn-error.log*
 # vercel
 .vercel
 
+.pglite/
+tests/fixtures/http-2027-01-01/split/
+lib/build-info.json
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts

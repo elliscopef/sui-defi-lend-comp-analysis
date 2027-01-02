@@ -132,6 +132,15 @@ a:focus-visible,
   text-align: right;
 }
 
+.efficiency-table th {
+  white-space: normal;
+  line-height: 1.3;
+}
+
+.efficiency-table td:nth-child(5) {
+  white-space: nowrap;
+}
+
 .navi-row {
   background: var(--mint-wash);
   box-shadow: inset 2px 0 0 var(--spearmint);

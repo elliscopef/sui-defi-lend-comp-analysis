@@ -21,6 +21,7 @@ export const ENDPOINTS = {
   merklCampaigns: "https://api.merkl.xyz/v4/campaigns?chainId=5&status=LIVE&items=100",
   naviPools: "https://open-api.naviprotocol.io/api/navi/pools",
   naviStats: "https://open-api.naviprotocol.io/api/navi/stats",
+  voloVaults: "https://open-api.naviprotocol.io/api/volo/vaults",
   suiGraphql: "https://graphql.mainnet.sui.io/graphql",
 } as const;
 

@@ -1,7 +1,9 @@
 import { ENDPOINTS } from "../endpoints";
+import { fetchWithReplay, replayEnabled, replayParsed } from "../http-replay";
 
 const PAGE_SIZE = 50;
 const REQUEST_TIMEOUT_MS = 25_000;
+const OVERALL_DEADLINE_MS = 45_000;
 const MAX_RETRIES = 5;
 
 export interface GraphqlOwner {
@@ -43,11 +45,20 @@ export function ownerAddress(owner: GraphqlOwner | null | undefined): string | n
 export async function graphqlQuery<T>(
   query: string,
   variables?: Record<string, unknown>,
+  limits?: { attempts?: number; timeoutMs?: number; allowErrors?: boolean },
 ): Promise<T> {
   let lastError = "GraphQL request failed";
-  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+  const attempts = limits?.attempts ?? MAX_RETRIES;
+  const timeoutMs = limits?.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const deadline = Date.now() + (limits?.timeoutMs ?? OVERALL_DEADLINE_MS);
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      lastError = "GraphQL overall deadline exceeded";
+      break;
+    }
     try {
-      const res = await fetch(ENDPOINTS.suiGraphql, {
+      const request = {
         method: "POST",
         headers: {
           Accept: "application/json",
@@ -55,27 +66,50 @@ export async function graphqlQuery<T>(
           "User-Agent": "NAVI-Intel/1.0 (private executive dashboard)",
         },
         body: JSON.stringify({ query, variables }),
-        cache: "no-store",
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-      if (res.status === 429 || res.status >= 500) {
-        lastError = `HTTP ${res.status}`;
-        await sleep(400 * 2 ** attempt);
+        cache: "no-store" as const,
+        signal: AbortSignal.timeout(Math.min(timeoutMs, remaining)),
+      };
+      let status = 200;
+      let json: T & { errors?: Array<{ message?: string }>; data?: unknown };
+      if (replayEnabled()) {
+        const recorded = await replayParsed(ENDPOINTS.suiGraphql, request);
+        status = recorded.status;
+        json = recorded.data as T & { errors?: Array<{ message?: string }>; data?: unknown };
+      } else {
+        const res = await fetchWithReplay(ENDPOINTS.suiGraphql, request);
+        status = res.status;
+        if (res.status === 429 || res.status >= 500) {
+          lastError = `HTTP ${res.status}`;
+          if (attempt + 1 < attempts) await sleep(400 * 2 ** attempt);
+          continue;
+        }
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status} ${res.statusText}`.trim());
+        }
+        json = (await res.json()) as T & { errors?: Array<{ message?: string }>; data?: unknown };
+      }
+      if (status === 429 || status >= 500) {
+        lastError = `HTTP ${status}`;
+        if (attempt + 1 < attempts) await sleep(400 * 2 ** attempt);
         continue;
       }
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status} ${res.statusText}`.trim());
+      if (status < 200 || status >= 300) {
+        throw new Error(`HTTP ${status}`);
       }
-      const json = (await res.json()) as T & { errors?: Array<{ message?: string }> };
-      if (json.errors?.length) {
+      if (!json || typeof json !== "object" || json.data === null || typeof json.data !== "object") {
+        lastError = "GraphQL response malformed";
+        if (attempt + 1 < attempts) await sleep(300 * 2 ** attempt);
+        continue;
+      }
+      if (json.errors?.length && !limits?.allowErrors) {
         lastError = json.errors.map((e) => e.message ?? "GraphQL error").join("; ");
-        await sleep(300 * 2 ** attempt);
+        if (attempt + 1 < attempts) await sleep(300 * 2 ** attempt);
         continue;
       }
       return json;
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
-      await sleep(300 * 2 ** attempt);
+      if (attempt + 1 < attempts) await sleep(300 * 2 ** attempt);
     }
   }
   throw new Error(lastError);

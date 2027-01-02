@@ -6,7 +6,7 @@ import {
   paginateObjectsByType,
   type GraphqlObjectNode,
 } from "./graphql";
-import { normalizeCoinType, normalizeSymbol, poolKeyForSymbol, symbolFromCoinType } from "./symbols";
+import { normalizeCoinType, normalizeSymbol, poolKeyForSymbol } from "./symbols";
 import type {
   IndexedProtocolId,
   OwnerCap,
@@ -91,18 +91,18 @@ function keysContents(value: unknown): string[] {
   return asArray(keys?.contents).filter((item): item is string => typeof item === "string");
 }
 
-async function buildSymbolLookup(coinTypes: string[]): Promise<(leg: string) => string | null> {
+export async function buildSymbolLookup(coinTypes: string[]): Promise<(leg: string) => string | null> {
   const unique = [...new Set(coinTypes.map((c) => normalizeCoinType(c)).filter((c): c is string => Boolean(c)))];
   const symbols = new Map<string, string>();
   for (const coinType of unique) {
     const meta = await fetchCoinSymbol(coinType);
-    const symbol = normalizeSymbol(meta) ?? normalizeSymbol(symbolFromCoinType(coinType));
+    const symbol = normalizeSymbol(meta);
     if (symbol) symbols.set(coinType, symbol);
   }
   return (leg: string) => {
     const normalized = normalizeCoinType(leg);
     if (normalized && symbols.has(normalized)) return symbols.get(normalized) ?? null;
-    return normalizeSymbol(symbolFromCoinType(leg));
+    return null;
   };
 }
 
@@ -304,22 +304,24 @@ async function scanFluid(): Promise<{
     }
   });
 
-  const lendingSymbols = new Map<string, string>();
+  const lendingCoins: string[] = [];
   await paginateObjectsByType(FLUID_LENDING_STATE, (nodes) => {
     for (const node of nodes) {
       const args = parseTypeArgs(node.asMoveObject?.contents?.type?.repr ?? null);
       const coin = args[0] ? normalizeCoinType(args[0]) : null;
-      if (!coin) continue;
-      const symbol = normalizeSymbol(symbolFromCoinType(coin));
-      if (symbol) lendingSymbols.set(poolKeyForSymbol(symbol), coin);
+      if (coin) lendingCoins.push(coin);
     }
   });
-
   const coinTypes = [
-    ...lendingSymbols.values(),
+    ...lendingCoins,
     ...[...vaults.values()].flatMap((v) => [v.supply, v.borrow].filter((x): x is string => Boolean(x))),
   ];
   const symbolForLeg = await buildSymbolLookup(coinTypes);
+  const lendingSymbols = new Map<string, string>();
+  for (const coin of lendingCoins) {
+    const symbol = symbolForLeg(coin);
+    if (symbol) lendingSymbols.set(poolKeyForSymbol(symbol), coin);
+  }
 
   const caps: OwnerCap[] = [];
   const ownersByVault = new Map<string, Set<string>>();

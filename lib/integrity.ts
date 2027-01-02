@@ -1,3 +1,5 @@
+import { parseApiNumber, parseField } from "./finite";
+
 /** Pure data-integrity helpers required by the PRISM live contract. */
 
 export const YIELDS_PROJECTS = [
@@ -40,8 +42,8 @@ export function protocolIdFromYieldsProject(project: string):
 /** NAVI Open API amounts are always scaled by 1e9, regardless of token.decimals. */
 export function scaleNaviAmount(raw: string | number | null | undefined): number | null {
   if (raw === null || raw === undefined || raw === "") return null;
-  const n = typeof raw === "number" ? raw : Number(raw);
-  if (!Number.isFinite(n)) return null;
+  const n = parseApiNumber(raw);
+  if (n === null || n < 0) return null;
   return n / 1e9;
 }
 
@@ -50,8 +52,8 @@ export function naviAmountUsd(
   price: string | number | null | undefined,
 ): number | null {
   const tokens = scaleNaviAmount(raw);
-  const px = price === null || price === undefined || price === "" ? null : Number(price);
-  if (tokens === null || px === null || !Number.isFinite(px)) return null;
+  const px = parseApiNumber(price);
+  if (tokens === null || px === null || px <= 0) return null;
   return tokens * px;
 }
 
@@ -154,7 +156,7 @@ export function joinMerklToFluidUsdc(
     incentive = merklFluidUsdcApr;
     joinedMerkl = true;
   } else if (pool.apyReward === null || pool.apyReward === undefined) {
-    incentive = 0;
+    incentive = null;
   } else {
     incentive = pool.apyReward;
   }
@@ -167,7 +169,16 @@ export function joinMerklToFluidUsdc(
       joinedMerkl,
     };
   }
-  const total = base + (incentive ?? 0);
+  if (incentive === null) {
+    return {
+      baseApy: base,
+      incentiveApy: null,
+      totalApy: null,
+      incentiveDependencyPct: null,
+      joinedMerkl,
+    };
+  }
+  const total = base + incentive;
   const dependency = total > 0 ? ((incentive ?? 0) / total) * 100 : 0;
   return {
     baseApy: base,
@@ -219,9 +230,17 @@ export function wormholeSuiNetFlow(payload: {
   let outbound = 0;
   let inbound = 0;
   for (const tx of payload.txs ?? []) {
-    if (tx.chain === 21) outbound += Number(tx.volume ?? 0);
+    if (tx.chain === 21) {
+      const volume = parseField(tx.volume, "usd", { allowZero: true });
+      if (volume === null) return { inbound: Number.NaN, outbound: Number.NaN, net: Number.NaN };
+      outbound += volume;
+    }
     for (const dest of tx.destinations ?? []) {
-      if (dest.chain === 21) inbound += Number(dest.volume ?? 0);
+      if (dest.chain === 21) {
+        const volume = parseField(dest.volume, "usd", { allowZero: true });
+        if (volume === null) return { inbound: Number.NaN, outbound: Number.NaN, net: Number.NaN };
+        inbound += volume;
+      }
     }
   }
   return { inbound, outbound, net: inbound - outbound };
