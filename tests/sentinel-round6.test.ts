@@ -335,7 +335,7 @@ describe("B1 unavailable store serves fresh data", () => {
       });
       expect(stopped).toBe(true);
     }
-  }, 240_000);
+  });
 });
 
 describe("B2 absent pools drop after three healthy misses", () => {

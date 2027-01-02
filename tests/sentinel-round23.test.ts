@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { realShapedBundle } from "./fixture-cache";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -25,7 +25,7 @@ import { loadSourceLastGood, resetLastGoodMemory, saveSourceLastGood } from "../
 import { emptyUserIndexSnapshot } from "../lib/user-index/scan";
 
 function realBundle(): FetchBundle {
-  return JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
+  return realShapedBundle();
 }
 
 function positiveMacro(bundle: FetchBundle): FetchBundle {
@@ -113,7 +113,7 @@ describe("SENTINEL round 23", () => {
     const saved = await loadSourceLastGood("coinPrices");
     expect(saved?.sourceMode).toBe("live");
     expect((saved?.data as Record<string, number>)["0x2::sui::SUI"]).toBe(1.23);
-  }, 60_000);
+  });
 
   it("treats VERCEL_ENV alone as a hosted identity gate", async () => {
     const previous = {
@@ -158,5 +158,5 @@ describe("SENTINEL round 23", () => {
     const saved = (await loadSourceLastGood("decisionSafety"))?.data as { guardrails?: Array<{ id: string }>; healthyScore?: number };
     expect(saved.healthyScore).toBe(62.4);
     expect(saved.guardrails?.some((item) => item.id === "G1")).toBe(true);
-  }, 60_000);
+  });
 });

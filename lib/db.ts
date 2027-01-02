@@ -75,9 +75,7 @@ export function storeDurability(): {
 }
 
 export async function resetLocalDbForTests(): Promise<void> {
-  if (cache.dbLocal) {
-    const db = await cache.dbLocal;
-    await db.close().catch(() => undefined);
-    cache.dbLocal = undefined;
-  }
+  if (!cache.dbLocal) return;
+  const db = await cache.dbLocal;
+  await db.exec("truncate table source_last_good");
 }

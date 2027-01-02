@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { realShapedBundle } from "./fixture-cache";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -36,7 +36,7 @@ function ok<T>(data: T) {
 }
 
 function realBundle(): FetchBundle {
-  return JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
+  return realShapedBundle();
 }
 
 function positiveMacro(bundle: FetchBundle): FetchBundle {
@@ -487,7 +487,7 @@ describe("SENTINEL round 13 value validity", () => {
       expectClampedUnsaved(payload, saved);
     }
     console.log("round 13 classification", classification);
-  }, 60_000);
+  });
 
   it("a no-baseline sweep including invalid-value modes has no offensive outcome and never saves while degraded", async () => {
     const keys = [...DECISION_SOURCE_REGISTRY];
@@ -534,5 +534,5 @@ describe("SENTINEL round 13 value validity", () => {
     expect(offensive).toBe(0);
     expect(savedBaselines).toBe(0);
     expect(savedWhileDegraded).toBe(0);
-  }, 240_000);
+  });
 });

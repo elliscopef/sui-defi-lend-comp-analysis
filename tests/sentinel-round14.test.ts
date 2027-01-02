@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { realShapedBundle } from "./fixture-cache";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -33,7 +33,7 @@ function ok<T>(data: T) {
 }
 
 function realBundle(): FetchBundle {
-  return JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
+  return realShapedBundle();
 }
 
 function positiveMacro(bundle: FetchBundle): FetchBundle {
@@ -367,7 +367,7 @@ describe("SENTINEL round 14 strict-by-default validation", () => {
       expect(offensive(payload)).toBe(false);
       expect(saved).toBeNull();
     }
-  }, 180_000);
+  });
 
   it("classifies every SENTINEL accepted-and-offensive case", async () => {
     const cases: Array<{ name: string; mutate: (bundle: FetchBundle) => void; benign?: string }> = [
@@ -430,7 +430,7 @@ describe("SENTINEL round 14 strict-by-default validation", () => {
     }
     console.log("round 14 classification", table);
     expect(table.filter((row) => row.result === "fixed").length).toBeGreaterThan(15);
-  }, 120_000);
+  });
 
   it("production with no storage degrades confidence", () => {
     const previous = process.env.NODE_ENV;
@@ -471,5 +471,5 @@ describe("SENTINEL round 14 strict-by-default validation", () => {
     console.log("round 14 sweep", { cases: cases.length, offensive: offensiveCount, savedWhileDegraded });
     expect(offensiveCount).toBe(0);
     expect(savedWhileDegraded).toBe(0);
-  }, 240_000);
+  });
 });

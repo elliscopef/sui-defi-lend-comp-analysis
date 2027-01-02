@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { realShapedBundle } from "./fixture-cache";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -213,14 +213,14 @@ describe("SENTINEL round 8 macro and baseline", () => {
   });
 
   it("a revenue-only outage does not overwrite the saved healthy score", async () => {
-    const healthyBundleReal = JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
+    const healthyBundleReal = realShapedBundle();
     h.fetchAllSources.mockResolvedValueOnce(healthyBundleReal);
     const healthy = (await getDashboard({})).payload;
     const savedHealthy = await loadSourceLastGood("decisionSafety");
     const baselineScore = (savedHealthy?.data as { healthyScore: number | null } | undefined)?.healthyScore ?? null;
     expect(baselineScore).toBe(healthy.decision_engine.score);
 
-    const outage = JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
+    const outage = realShapedBundle();
     outage.revenue = fail("revenue 503");
     h.fetchAllSources.mockResolvedValueOnce(outage);
     const payload = (await getDashboard({ refresh: true })).payload;

@@ -119,7 +119,7 @@ describe("coin price last-good", () => {
     expect(restored).toHaveLength(32);
     expect(restored.every((row) => row.supplied_usd.value !== null)).toBe(true);
     expect(restored.every((row) => row.supplied_usd.provenance === "stale")).toBe(true);
-  }, 20000);
+  });
 
   it("only on-chain reads failing restores competitor supplied USD from last-good", async () => {
     const healthy = buildDashboardPayload(healthyBundle(32), "initial");

@@ -1,3 +1,4 @@
+import { realShapedBundle } from "./fixture-cache";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -28,7 +29,7 @@ import { assertNoReplayInProduction } from "../lib/replay-guard";
 import { emptyUserIndexSnapshot } from "../lib/user-index/scan";
 
 function realBundle(): FetchBundle {
-  return JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
+  return realShapedBundle();
 }
 
 function positiveMacro(bundle: FetchBundle): FetchBundle {
@@ -96,7 +97,7 @@ describe("SENTINEL round 22", () => {
     const saved = (await loadSourceLastGood("decisionSafety"))?.data as { guardrails?: Array<{ id: string }>; healthyScore?: number };
     expect(saved.healthyScore).toBe(62.4);
     expect(saved.guardrails).toEqual([{ id: "G1", reason: "held", capped_to: "balanced" }]);
-  }, 60_000);
+  });
 
   it("refuses VITEST, NODE_ENV=test, and VERCEL outside production mode", () => {
     const previous = {
@@ -191,7 +192,7 @@ describe("SENTINEL round 22", () => {
     }
     console.log("round 22 defect class", { defectClass, defects });
     expect(defectClass).toBe(0);
-  }, 240_000);
+  });
 });
 
 function mutateField(bundle: FetchBundle, source: string, field: string, value: unknown): void {

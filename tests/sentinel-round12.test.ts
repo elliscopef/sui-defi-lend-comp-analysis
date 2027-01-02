@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { realShapedBundle } from "./fixture-cache";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -31,7 +31,7 @@ function ok<T>(data: T) {
 }
 
 function realBundle(): FetchBundle {
-  return JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
+  return realShapedBundle();
 }
 
 function positiveMacro(bundle: FetchBundle): FetchBundle {
@@ -255,5 +255,5 @@ describe("SENTINEL round 12 completeness", () => {
     console.log("round 12 sweep", { cases: cases.length, offensive, savedBaselines });
     expect(offensive).toBe(0);
     expect(savedBaselines).toBe(0);
-  }, 180_000);
+  });
 });

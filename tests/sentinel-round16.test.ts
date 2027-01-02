@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { realShapedBundle } from "./fixture-cache";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -33,7 +33,7 @@ function fail(error: string) {
 }
 
 function realBundle(): FetchBundle {
-  return JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
+  return realShapedBundle();
 }
 
 function positiveMacro(bundle: FetchBundle): FetchBundle {
@@ -276,5 +276,5 @@ describe("SENTINEL round 16 core pools, prices, and field rules", () => {
     console.log("round 16 sweep", { cases: cases.length + 1, offensiveSaved, unclassified, classified });
     expect(cases.length + 1).toBeGreaterThanOrEqual(1018);
     expect(unclassified).toBe(0);
-  }, 300_000);
+  });
 });

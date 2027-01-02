@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { realShapedBundle } from "./fixture-cache";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -29,7 +29,7 @@ function fail(error: string) {
 }
 
 function realBundle(): FetchBundle {
-  return JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
+  return realShapedBundle();
 }
 
 /** Positive macro so an uncapped cold start can otherwise land offensive. */
@@ -148,5 +148,5 @@ describe("SENTINEL round 11 source registry", () => {
     }
     console.log("no-baseline sweep", { cases: cases.length, offensive });
     expect(offensive).toBe(0);
-  }, 180_000);
+  });
 });

@@ -1,3 +1,4 @@
+import { realShapedBundle } from "./fixture-cache";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -26,7 +27,7 @@ import { loadSourceLastGood, resetLastGoodMemory } from "../lib/last-good-store"
 import { emptyUserIndexSnapshot } from "../lib/user-index/scan";
 
 function realBundle(): FetchBundle {
-  return JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
+  return realShapedBundle();
 }
 
 function positiveMacro(bundle: FetchBundle): FetchBundle {
@@ -135,7 +136,7 @@ describe("SENTINEL round 20", () => {
     expect(offensive(fallback.decision_engine.posture)).toBe(false);
     expect(fallback.decision_engine.score).toBe(54.9);
     expect(await savedScore()).toBe(baseline);
-  }, 60_000);
+  });
 
   it("routes every exported dashboard response path through clampDisplayPayload", () => {
     const store = readFileSync("lib/dashboard-store.ts", "utf8");
@@ -171,7 +172,7 @@ describe("SENTINEL round 20", () => {
         expect(await savedScore(), `${spec.source}.${spec.field}`).toBeNull();
       }
     }
-  }, 180_000);
+  });
 
   it("returns a degraded payload instead of throwing on 16 malformed-row cases", async () => {
     const cases: Array<(bundle: FetchBundle) => void> = [
@@ -207,7 +208,7 @@ describe("SENTINEL round 20", () => {
       expect(offensive(payload.decision_engine.posture)).toBe(false);
       expect(await savedScore()).toBeNull();
     }
-  }, 120_000);
+  });
 
   it("marks WAL required and goes partial with no save when WAL disappears", async () => {
     const bundle = positiveMacro(realBundle());
@@ -224,7 +225,7 @@ describe("SENTINEL round 20", () => {
     const payload = (await getDashboard({})).payload;
     expect(payload.overallStatus).toBe("partial");
     expect(await savedScore()).toBeNull();
-  }, 20_000);
+  });
 
   it("sets last_good_utc to the durable save time on a healthy response", async () => {
     const previous = process.env.DATABASE_URL;
@@ -239,7 +240,7 @@ describe("SENTINEL round 20", () => {
       if (previous === undefined) delete process.env.DATABASE_URL;
       else process.env.DATABASE_URL = previous;
     }
-  }, 20_000);
+  });
 });
 
 function mutateField(bundle: FetchBundle, source: string, field: string, value: unknown): void {

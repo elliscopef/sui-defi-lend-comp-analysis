@@ -59,8 +59,19 @@ function normalizeTypeParams(name: string): string {
  * Canonical coin type. Only the address is normalized: padded to 64 hex and lowercased.
  * Move module and type identifiers stay case-sensitive. Generics and primitives get no 0x prefix.
  */
+const normalizedCoinTypes = new Map<string, string | null>();
+
 export function normalizeCoinType(raw: string | null | undefined): string | null {
   if (!raw) return null;
+  const cached = normalizedCoinTypes.get(raw);
+  if (cached !== undefined) return cached;
+  const normalized = normalizeCoinTypeUncached(raw);
+  if (normalizedCoinTypes.size > 4096) normalizedCoinTypes.clear();
+  normalizedCoinTypes.set(raw, normalized);
+  return normalized;
+}
+
+function normalizeCoinTypeUncached(raw: string): string | null {
   const value = raw.trim();
   if (!value) return null;
   const marker = topLevelMarker(value);
@@ -79,15 +90,26 @@ export function normalizeCoinType(raw: string | null | undefined): string | null
   return `${addr}::${moduleName}::${normalizeTypeParams(name)}`;
 }
 
+const priceIndexes = new WeakMap<object, Map<string, number>>();
+
+function priceIndex(prices: Record<string, unknown>): Map<string, number> {
+  const cached = priceIndexes.get(prices);
+  if (cached) return cached;
+  const index = new Map<string, number>();
+  for (const [key, value] of Object.entries(prices)) {
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) continue;
+    const canonical = normalizeCoinType(key);
+    if (canonical && !index.has(canonical)) index.set(canonical, value);
+  }
+  priceIndexes.set(prices, index);
+  return index;
+}
+
 export function priceForCoin(prices: Record<string, unknown> | null | undefined, coinType: string | null | undefined): number | null {
   if (!prices || !coinType) return null;
   const canonical = normalizeCoinType(coinType);
   if (!canonical) return null;
-  for (const [key, value] of Object.entries(prices)) {
-    if (normalizeCoinType(key) !== canonical) continue;
-    if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
-  }
-  return null;
+  return priceIndex(prices).get(canonical) ?? null;
 }
 
 export function symbolFromCoinType(coinType: string): string {

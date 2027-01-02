@@ -1,3 +1,4 @@
+import { realShapedBundle } from "./fixture-cache";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -167,7 +168,7 @@ describe("SENTINEL round 17 live replay and bounds", () => {
     const stamp = (saved?.data as { missingSince?: Record<string, string> }).missingSince?.["naviPools:0"];
     expect(stamp).toBeTruthy();
     expect(since).toContain(stamp ?? "");
-  }, 20_000);
+  });
 
   it("replacing every required yields, graphqlPools, and voloVaults id leaves the source incomplete with no save", async () => {
     const cases: Array<{ key: "yields" | "graphqlPools" | "voloVaults"; mutate: (bundle: FetchBundle) => void }> = [
@@ -224,7 +225,7 @@ describe("SENTINEL round 17 live replay and bounds", () => {
       expect(["aggressive", "selective_offense"]).not.toContain(payload.decision_engine.posture);
       expect(savedScore(await loadSourceLastGood("decisionSafety"))).toBeNull();
     }
-  }, 30_000);
+  });
 
   it("counts the required set exactly", () => {
     const rows = DECISION_SOURCE_REGISTRY.flatMap((key) => staticRequiredMembers(key).map((id) => `${key}:${id}`));
@@ -252,7 +253,7 @@ describe("SENTINEL round 17 live replay and bounds", () => {
   it("classifies offensive saves in the reproduced SENTINEL sweep", async () => {
     const modes = ["503", "nan", "negative", "numeric-string", "identical-duplicate", "conflicting-duplicate", "missing-required"] as const;
     const classified: Array<{ name: string; class: string; rule?: string }> = [];
-    const realBundle = () => JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
+    const realBundle = () => realShapedBundle();
     const positive = (bundle: FetchBundle) => {
       if (bundle.stablecoins.ok) {
         const rows = bundle.stablecoins.data;
@@ -344,5 +345,5 @@ describe("SENTINEL round 17 live replay and bounds", () => {
     const cases = DECISION_SOURCE_REGISTRY.length * modes.length + 1 + benignCases.length;
     console.log("round 17 sweep", { cases, controls, benign: benign.length, defects, benignRules: benign, classified });
     expect(defects).toBe(0);
-  }, 300_000);
+  });
 });

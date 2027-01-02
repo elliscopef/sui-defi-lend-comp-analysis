@@ -1,3 +1,4 @@
+import { realShapedBundle } from "./fixture-cache";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -26,7 +27,7 @@ import { assertNoReplayInProduction } from "../lib/replay-guard";
 import { emptyUserIndexSnapshot } from "../lib/user-index/scan";
 
 function realBundle(): FetchBundle {
-  return JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
+  return realShapedBundle();
 }
 
 function positiveMacro(bundle: FetchBundle): FetchBundle {
@@ -96,7 +97,7 @@ describe("SENTINEL round 21", () => {
     expect(first.payload.decision_engine.posture).toBe("aggressive");
     expect(second.payload.decision_engine.score).toBe(79.9);
     expect(second.payload.decision_engine.posture).toBe("aggressive");
-  }, 30_000);
+  });
 
   it("still clamps a degraded override and an exception fallback to 54.9", async () => {
     h.fetchAllSources.mockResolvedValueOnce(positiveMacro(realBundle()));
@@ -117,7 +118,7 @@ describe("SENTINEL round 21", () => {
     expect(fallback.meta.served_from_last_good).toBe(true);
     expect(fallback.decision_engine.score).toBe(54.9);
     expect(fallback.decision_engine.posture).toBe("balanced");
-  }, 30_000);
+  });
 
   it("refuses replay in production and does not save a replay baseline in development", async () => {
     const previousNode = process.env.NODE_ENV;
@@ -139,7 +140,7 @@ describe("SENTINEL round 21", () => {
     expect(banner).toContain("Replay data is not live");
     expect(readFileSync("instrumentation.ts", "utf8")).toContain("assertNoReplayInProduction");
     expect(process.env.HTTP_REPLAY_DIR).toBe("tests/fixtures/http-2027-01-01");
-  }, 60_000);
+  });
 
   it("requires all 35 NAVI pool ids and treats removal of WBTC id 8 as incomplete", async () => {
     expect(staticRequiredMembers("naviPools")).toHaveLength(35);
@@ -158,7 +159,7 @@ describe("SENTINEL round 21", () => {
     const payload = (await getDashboard({})).payload;
     expect(payload.overallStatus).toBe("partial");
     expect(await savedScore()).toBeNull();
-  }, 20_000);
+  });
 
   it("records 0 defect-class offensive saves across the field mutation harness", async () => {
     const mutations: unknown[] = [null, -1, "", "text", [], 1e308];
@@ -190,7 +191,7 @@ describe("SENTINEL round 21", () => {
     const rows = structuredClone(negativeApr.merklOpportunities.data);
     rows[0] = { ...rows[0], apr: -1 };
     expect(secondaryFieldsInvalid("merklOpportunities", rows)).toBe(true);
-  }, 240_000);
+  });
 });
 
 function mutateField(bundle: FetchBundle, source: string, field: string, value: unknown): void {
