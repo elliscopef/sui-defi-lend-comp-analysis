@@ -146,7 +146,6 @@ describe("SENTINEL round 11 source registry", () => {
 
   it.each(sweepChunks.map((chunk, index) => ({ index, chunk })))("no-baseline sweep chunk $index has no offensive outcome", async ({ chunk }) => {
     for (const failed of chunk) {
-      await Promise.resolve();
       resetLastGoodMemory();
       resetDashboardMemory();
       await sql("delete from source_last_good");

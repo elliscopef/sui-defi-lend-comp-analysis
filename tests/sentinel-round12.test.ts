@@ -261,7 +261,6 @@ describe("SENTINEL round 12 sweep chunks", () => {
 
   it.each(round12Chunks.map((chunk, index) => ({ index, chunk })))("source failure chunk $index saves no baseline", async ({ chunk }) => {
     for (const failed of chunk) {
-      await Promise.resolve();
       await coldReset();
       const needsRestore = failed.some((item) => item.mode === "stale" || item.mode === "restored");
       if (needsRestore) {

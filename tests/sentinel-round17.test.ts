@@ -1,6 +1,7 @@
 import { realShapedBundle } from "./fixture-cache";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readJsonFixture } from "./parse-fixture";
 
 const h = vi.hoisted(() => ({
   snapshot: null as unknown,
@@ -26,8 +27,8 @@ import { normalizeCoinType, priceForCoin } from "../lib/user-index/symbols";
 import { emptyUserIndexSnapshot } from "../lib/user-index/scan";
 import { parseWormholeDecimal } from "../lib/finite";
 
-function liveBundle(): FetchBundle {
-  const bundle = JSON.parse(readFileSync("tests/fixtures/r17-captured-payload.json", "utf8")) as FetchBundle;
+async function liveBundle(): Promise<FetchBundle> {
+  const bundle = await readJsonFixture<FetchBundle>("tests/fixtures/r17-captured-payload.json");
   bundle.wormhole7d = coerceWormholeVolumes(bundle.wormhole7d, "wormhole 7d");
   bundle.wormhole30d = coerceWormholeVolumes(bundle.wormhole30d, "wormhole 30d");
   return bundle;
@@ -50,9 +51,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("SENTINEL round 17 live replay and bounds", () => {
   it("replays today's captured payload with all 29 sources passing, status ok, and a saved baseline", async () => {
-    const bundle = JSON.parse(readFileSync("tests/fixtures/r17-captured-payload.json", "utf8")) as FetchBundle;
-    bundle.wormhole7d = coerceWormholeVolumes(bundle.wormhole7d, "wormhole 7d");
-    bundle.wormhole30d = coerceWormholeVolumes(bundle.wormhole30d, "wormhole 30d");
+    const bundle = await liveBundle();
     const failed = DECISION_SOURCE_REGISTRY.filter((key) => {
       const result = key.startsWith("protocol:")
         ? bundle.protocols[key.slice("protocol:".length)]
@@ -95,10 +94,10 @@ describe("SENTINEL round 17 live replay and bounds", () => {
 
   it("accepts live-scale NAVX, DEEP, and WAL supplies and rejects amounts at 1000x live", async () => {
     const { sourceIsIncomplete } = await import("../lib/decision-sources");
-    const bundle = liveBundle();
+    const bundle = await liveBundle();
     expect(sourceIsIncomplete("naviPools", bundle.naviPools, { bundle })).toBe(false);
     for (const symbol of ["NAVX", "DEEP", "WAL"]) {
-      const next = liveBundle();
+      const next = await liveBundle();
       if (!next.naviPools.ok) throw new Error("navi");
       const data = structuredClone(next.naviPools.data);
       const pool = data.data.find((row) => String(row.token?.symbol ?? "").toUpperCase() === symbol);
@@ -113,7 +112,7 @@ describe("SENTINEL round 17 live replay and bounds", () => {
 
   it("rejects an invalid optional fee, revenue, chain, or yield row", async () => {
     const { sourceIsIncomplete } = await import("../lib/decision-sources");
-    const fee = liveBundle();
+    const fee = await liveBundle();
     if (fee.fees.ok) {
       const data = structuredClone(fee.fees.data);
       const optional = data.protocols?.find((row) => row.slug && !["navi-lending", "suilend", "fluid-lending", "current-lending"].includes(row.slug));
@@ -121,7 +120,7 @@ describe("SENTINEL round 17 live replay and bounds", () => {
       fee.fees = { ok: true, data, latencyMs: 1, status: 200 };
       expect(sourceIsIncomplete("fees", fee.fees, { bundle: fee })).toBe(true);
     }
-    const revenue = liveBundle();
+    const revenue = await liveBundle();
     if (revenue.revenue.ok) {
       const data = structuredClone(revenue.revenue.data);
       const optional = data.protocols?.find((row) => row.slug && !["navi-lending", "suilend", "fluid-lending", "current-lending"].includes(row.slug));
@@ -129,12 +128,12 @@ describe("SENTINEL round 17 live replay and bounds", () => {
       revenue.revenue = { ok: true, data, latencyMs: 1, status: 200 };
       expect(sourceIsIncomplete("revenue", revenue.revenue, { bundle: revenue })).toBe(true);
     }
-    const chains = liveBundle();
+    const chains = await liveBundle();
     if (chains.chains.ok) {
       chains.chains = { ok: true, data: [...chains.chains.data, { name: "BadChain", tvl: Number.NaN }], latencyMs: 1, status: 200 };
       expect(sourceIsIncomplete("chains", chains.chains, { bundle: chains })).toBe(true);
     }
-    const yields = liveBundle();
+    const yields = await liveBundle();
     if (yields.yields.ok) {
       const data = structuredClone(yields.yields.data);
       data.data.push({ ...data.data[0], pool: "bad-yield", tvlUsd: Number.NaN });
@@ -144,7 +143,7 @@ describe("SENTINEL round 17 live replay and bounds", () => {
   });
 
   it("keeps the core-pool absence timestamp across a full NAVI outage", async () => {
-    const healthy = liveBundle();
+    const healthy = await liveBundle();
     h.fetchAllSources.mockResolvedValueOnce(healthy);
     await getDashboard({});
     const missing = { ...healthy, naviPools: healthy.naviPools.ok ? {
@@ -214,7 +213,7 @@ describe("SENTINEL round 17 live replay and bounds", () => {
   });
 
   it.each(["yields", "graphqlPools", "voloVaults"] as const)("replacing every required %s id leaves the source incomplete with no save", async (key) => {
-    const bundle = liveBundle();
+    const bundle = await liveBundle();
     if (key === "yields" && bundle.yields.ok) {
       bundle.yields = {
         ok: true,

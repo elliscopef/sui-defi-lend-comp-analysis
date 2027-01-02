@@ -153,10 +153,10 @@ describe("SENTINEL round 25 metadata and persistence", () => {
     expect((afterRestart?.data as Array<{ totalCirculatingUSD?: { peggedUSD?: number } }>)[0]?.totalCirculatingUSD?.peggedUSD).toBe(123);
   });
 
-  it.each(["mid", "commit"] as const)("rolls back a %s failure and accepts a later read and retry", async (mode) => {
+  it("rolls back a mid failure and accepts a later read and retry", async () => {
     const bundle = realShapedBundle();
     h.fetchAllSources.mockResolvedValue(bundle);
-    failNextLastGoodCommitForTests(mode);
+    failNextLastGoodCommitForTests("mid");
     resetDashboardMemory();
     const failed = (await getDashboard({ refresh: true })).payload;
     expect(failed.overallStatus).not.toBe("ok");
@@ -167,6 +167,48 @@ describe("SENTINEL round 25 metadata and persistence", () => {
     expect(retried.meta.last_good_store?.status).toBe("live");
     const written = await sql<{ n: number }>("select count(*)::int as n from source_last_good");
     expect(written[0]?.n ?? 0).toBeGreaterThan(0);
+  });
+
+  it("rolls back a deferred failure at COMMIT and keeps the previous rows", async () => {
+    const bundle = realShapedBundle();
+    h.fetchAllSources.mockResolvedValue(bundle);
+    const healthy = (await getDashboard({ refresh: true })).payload;
+    expect(healthy.meta.last_good_store?.status).toBe("live");
+    const before = await sql<{ n: number; stamp: string }>(
+      "select count(*)::int as n, min(updated_at)::text as stamp from source_last_good",
+    );
+    expect(before[0]?.n ?? 0).toBeGreaterThan(0);
+
+    await sql(`
+      create or replace function fail_deferred_commit() returns trigger as $$
+      begin
+        raise exception 'deferred commit failure';
+      end;
+      $$ language plpgsql
+    `);
+    await sql(`
+      create constraint trigger fail_deferred_commit
+      after insert or update on source_last_good
+      deferrable initially deferred
+      for each row execute function fail_deferred_commit()
+    `);
+
+    resetDashboardMemory();
+    const failed = (await getDashboard({ refresh: true })).payload;
+    expect(failed.overallStatus).not.toBe("ok");
+    expect(failed.meta.last_good_store?.status).toBe("degraded");
+    const after = await sql<{ n: number; stamp: string }>(
+      "select count(*)::int as n, min(updated_at)::text as stamp from source_last_good",
+    );
+    expect(after[0]?.n).toBe(before[0]?.n);
+    expect(after[0]?.stamp).toBe(before[0]?.stamp);
+    const readable = await sql<{ n: number }>("select count(*)::int as n from source_last_good");
+    expect(readable[0]?.n).toBe(before[0]?.n);
+
+    await sql("drop trigger fail_deferred_commit on source_last_good");
+    resetDashboardMemory();
+    const retried = (await getDashboard({ refresh: true })).payload;
+    expect(retried.meta.last_good_store?.status).toBe("live");
   });
 
   it("writes again when the same object is mutated after it was saved", async () => {

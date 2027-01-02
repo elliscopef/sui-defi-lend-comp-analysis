@@ -1,5 +1,5 @@
 import { ENDPOINTS } from "../endpoints";
-import { fetchWithReplay } from "../http-replay";
+import { fetchWithReplay, replayEnabled, replayParsed } from "../http-replay";
 
 const PAGE_SIZE = 50;
 const REQUEST_TIMEOUT_MS = 25_000;
@@ -58,7 +58,7 @@ export async function graphqlQuery<T>(
       break;
     }
     try {
-      const res = await fetchWithReplay(ENDPOINTS.suiGraphql, {
+      const request = {
         method: "POST",
         headers: {
           Accept: "application/json",
@@ -66,19 +66,36 @@ export async function graphqlQuery<T>(
           "User-Agent": "NAVI-Intel/1.0 (private executive dashboard)",
         },
         body: JSON.stringify({ query, variables }),
-        cache: "no-store",
+        cache: "no-store" as const,
         signal: AbortSignal.timeout(Math.min(timeoutMs, remaining)),
-      });
-      if (res.status === 429 || res.status >= 500) {
-        lastError = `HTTP ${res.status}`;
+      };
+      let status = 200;
+      let json: T & { errors?: Array<{ message?: string }>; data?: unknown };
+      if (replayEnabled()) {
+        const recorded = await replayParsed(ENDPOINTS.suiGraphql, request);
+        status = recorded.status;
+        json = recorded.data as T & { errors?: Array<{ message?: string }>; data?: unknown };
+      } else {
+        const res = await fetchWithReplay(ENDPOINTS.suiGraphql, request);
+        status = res.status;
+        if (res.status === 429 || res.status >= 500) {
+          lastError = `HTTP ${res.status}`;
+          if (attempt + 1 < attempts) await sleep(400 * 2 ** attempt);
+          continue;
+        }
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status} ${res.statusText}`.trim());
+        }
+        json = (await res.json()) as T & { errors?: Array<{ message?: string }>; data?: unknown };
+      }
+      if (status === 429 || status >= 500) {
+        lastError = `HTTP ${status}`;
         if (attempt + 1 < attempts) await sleep(400 * 2 ** attempt);
         continue;
       }
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status} ${res.statusText}`.trim());
+      if (status < 200 || status >= 300) {
+        throw new Error(`HTTP ${status}`);
       }
-      const json = (await res.json()) as T & { errors?: Array<{ message?: string }>; data?: unknown };
-      if (process.env.HTTP_REPLAY_DIR?.trim()) await new Promise((resolve) => setImmediate(resolve));
       if (!json || typeof json !== "object" || json.data === null || typeof json.data !== "object") {
         lastError = "GraphQL response malformed";
         if (attempt + 1 < attempts) await sleep(300 * 2 ** attempt);

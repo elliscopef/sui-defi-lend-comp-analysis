@@ -1,4 +1,4 @@
-import { fetchWithReplay } from "./http-replay";
+import { fetchWithReplay, replayEnabled, replayParsed } from "./http-replay";
 
 export interface FetchOk<T> {
   ok: true;
@@ -33,6 +33,23 @@ export async function fetchJson<T>(
 ): Promise<FetchResult<T>> {
   const started = Date.now();
   try {
+    if (replayEnabled()) {
+      const recorded = await replayParsed(url, init);
+      const latencyMs = Date.now() - started;
+      if (recorded.status < 200 || recorded.status >= 300) {
+        return { ok: false, error: `HTTP ${recorded.status}`, latencyMs, status: recorded.status };
+      }
+      const data = recorded.data as T & { errors?: Array<{ message?: string }> };
+      if (data && typeof data === "object" && Array.isArray(data.errors) && data.errors.length) {
+        return {
+          ok: false,
+          error: data.errors.map((e) => e.message ?? "GraphQL error").join("; "),
+          latencyMs,
+          status: recorded.status,
+        };
+      }
+      return { ok: true, data, latencyMs, status: recorded.status };
+    }
     const res = await fetchWithReplay(url, {
       ...init,
       headers: { ...DEFAULT_HEADERS, ...(init?.headers ?? {}) },
@@ -49,7 +66,6 @@ export async function fetchJson<T>(
       };
     }
     const data = (await res.json()) as T & { errors?: Array<{ message?: string }> };
-    if (process.env.HTTP_REPLAY_DIR?.trim()) await new Promise((resolve) => setImmediate(resolve));
     if (data && typeof data === "object" && Array.isArray(data.errors) && data.errors.length) {
       return {
         ok: false,

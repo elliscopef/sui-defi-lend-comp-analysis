@@ -76,6 +76,11 @@ export function cacheAgeMs(): number {
   return cache ? Date.now() - cache.storedAt : Number.POSITIVE_INFINITY;
 }
 
+export function resetRefreshCooldownForTests(): void {
+  if (process.env.VITEST !== "true") throw new Error("cooldown reset is test-only");
+  lastManualAt = 0;
+}
+
 export function resetDashboardMemory(): void {
   cache = null;
   inflight = null;
@@ -710,30 +715,50 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
     decisionMemoryMode = previousDecisionMode;
     memoryAbsence = previousAbsence;
     memoryAbsenceMode = previousAbsenceMode;
-    cache = previousCache;
-    if (!built) throw error;
-    return attachStoreHealth(
-      {
-        ...built,
-        overallStatus: "partial",
-        decision_engine: { ...built.decision_engine, confidence: "degraded" },
-      },
-      "degraded",
-      null,
+    if (!built) {
+      if (previousCache) {
+        const stale = clampDisplayPayload(
+          attachStoreHealth(
+            {
+              ...previousCache.payload,
+              overallStatus: "partial",
+              decision_engine: { ...previousCache.payload.decision_engine, confidence: "degraded" },
+            },
+            "degraded",
+            null,
+          ),
+          { fallback: true },
+        );
+        cache = { payload: stale, storedAt: Date.now(), sourceMode: syncSourceMode() };
+      } else {
+        cache = null;
+      }
+      throw error;
+    }
+    const degraded = clampDisplayPayload(
+      attachStoreHealth(
+        {
+          ...built,
+          overallStatus: "partial",
+          decision_engine: { ...built.decision_engine, confidence: "degraded" },
+        },
+        "degraded",
+        null,
+      ),
     );
+    cache = { payload: degraded, storedAt: Date.now(), sourceMode: syncSourceMode() };
+    return degraded;
   }
 }
 
 async function buildFreshPayloadUncommitted(trigger: "manual" | "auto" | "initial"): Promise<DashboardPayload> {
   const rawFetched = await fetchAllSources();
-  await new Promise((resolve) => setImmediate(resolve));
   const aged = await trackRequiredAbsence(rawFetched, await loadRequiredAbsence());
   const freshPriceCoins =
     rawFetched.coinPrices.ok && rawFetched.coinPrices.data && typeof rawFetched.coinPrices.data === "object"
       ? Object.keys(rawFetched.coinPrices.data)
       : [];
   const fetched = rejectEmptySources(rawFetched);
-  await new Promise((resolve) => setImmediate(resolve));
   const fetchedAt = new Date().toISOString();
   registryHealthy = false;
   let storeStatus: "live" | "degraded" = "live";

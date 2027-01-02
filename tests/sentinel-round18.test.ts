@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readJsonFixture } from "./parse-fixture";
 
 const h = vi.hoisted(() => ({
   snapshot: null as unknown,
@@ -25,8 +25,8 @@ import { loadSourceLastGood, resetLastGoodMemory } from "../lib/last-good-store"
 import { readRequiredIdOverrides, SUILEND_SSUI_YIELD_POOL_ID } from "../lib/required-members";
 import { emptyUserIndexSnapshot } from "../lib/user-index/scan";
 
-function liveBundle(): FetchBundle {
-  const bundle = JSON.parse(readFileSync("tests/fixtures/r17-captured-payload.json", "utf8")) as FetchBundle;
+async function liveBundle(): Promise<FetchBundle> {
+  const bundle = await readJsonFixture<FetchBundle>("tests/fixtures/r17-captured-payload.json");
   bundle.wormhole7d = coerceWormholeVolumes(bundle.wormhole7d, "wormhole 7d");
   bundle.wormhole30d = coerceWormholeVolumes(bundle.wormhole30d, "wormhole 30d");
   return bundle;
@@ -66,7 +66,7 @@ describe("SENTINEL round 18 required pools and overrides", () => {
   });
 
   it("replacing competitor yield pool ids while keeping project names leaves yields incomplete and saves nothing", async () => {
-    const bundle = liveBundle();
+    const bundle = await liveBundle();
     expect(bundle.yields.ok).toBe(true);
     if (!bundle.yields.ok) throw new Error("yields");
     bundle.yields = {
@@ -90,7 +90,7 @@ describe("SENTINEL round 18 required pools and overrides", () => {
   });
 
   it("Suilend SSUI missing for 4 runs is never ok and never saved", async () => {
-    const missing = liveBundle();
+    const missing = await liveBundle();
     expect(missing.yields.ok).toBe(true);
     expect(missing.onchainPools.ok).toBe(true);
     if (!missing.yields.ok || !missing.onchainPools.ok) throw new Error("fixture");
@@ -133,7 +133,7 @@ describe("SENTINEL round 18 required pools and overrides", () => {
     );
     process.env.REQUIRED_ID_OVERRIDES = "{";
     expect(readRequiredIdOverrides().error).toBe("REQUIRED_ID_OVERRIDES is malformed JSON");
-    h.fetchAllSources.mockResolvedValue(liveBundle());
+    h.fetchAllSources.mockResolvedValue(await liveBundle());
     const payload = (await getDashboard({})).payload;
     expect(payload.overallStatus).toBe("partial");
     expect(payload.meta.required_id_override_error).toBe("REQUIRED_ID_OVERRIDES is malformed JSON");
@@ -145,14 +145,14 @@ describe("SENTINEL round 18 required pools and overrides", () => {
     const vault = "voloVaults:0x6e53ffe5b77a85ff609b0813955866ec98a072e4aaf628108e717143ec907bd8";
     process.env.REQUIRED_ID_OVERRIDES = JSON.stringify({ [vault]: { value: null, reason: "vault closed" } });
     expect(staticRequiredMembers("voloVaults")).toHaveLength(11);
-    h.fetchAllSources.mockResolvedValue(liveBundle());
+    h.fetchAllSources.mockResolvedValue(await liveBundle());
     const payload = (await getDashboard({})).payload;
     expect(payload.meta.required_id_overrides).toEqual([{ id: vault, action: "retired", reason: "vault closed" }]);
     expect(payload.meta.required_id_override_error).toBeNull();
   });
 
-  it("accepts a DEEP raw supply above 1e18 and below the per-token raw cap, and rejects the cap", () => {
-    const bundle = liveBundle();
+  it("accepts a DEEP raw supply above 1e18 and below the per-token raw cap, and rejects the cap", async () => {
+    const bundle = await liveBundle();
     expect(bundle.naviPools.ok).toBe(true);
     if (!bundle.naviPools.ok) throw new Error("navi");
     const data = structuredClone(bundle.naviPools.data);
@@ -198,8 +198,8 @@ describe("SENTINEL round 18 required pools and overrides", () => {
     expect(fees.ok).toBe(false);
   });
 
-  it("keeps null optional fee values while ALLOW_NULL_OPTIONAL_FEE_REVENUE defaults to true", () => {
-    const bundle = liveBundle();
+  it("keeps null optional fee values while ALLOW_NULL_OPTIONAL_FEE_REVENUE defaults to true", async () => {
+    const bundle = await liveBundle();
     expect(bundle.fees.ok).toBe(true);
     if (!bundle.fees.ok) throw new Error("fees");
     const data = structuredClone(bundle.fees.data);
@@ -230,7 +230,7 @@ describe("SENTINEL round 18 required pools and overrides", () => {
   });
 
   it("coerces Wormhole decimal strings through the adapter and saves the live score", async () => {
-    const bundle = JSON.parse(readFileSync("tests/fixtures/r17-captured-payload.json", "utf8")) as FetchBundle;
+    const bundle = await liveBundle();
     expect(bundle.wormhole7d.ok).toBe(true);
     if (!bundle.wormhole7d.ok || !bundle.wormhole30d.ok) throw new Error("wormhole");
     const seven = structuredClone(bundle.wormhole7d.data);

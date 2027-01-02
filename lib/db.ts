@@ -3,7 +3,7 @@ import pg from "pg";
 
 const databaseUrl = process.env.DATABASE_URL?.trim() ?? "";
 const published = (process.env.CURSOR_APP_ID?.trim() ?? "") !== "";
-const cache = globalThis as unknown as { dbPool?: pg.Pool; dbWorker?: Worker; dbSeq?: number; dbPending?: Map<number, { resolve: (rows: unknown[]) => void; reject: (error: Error) => void }> };
+const cache = globalThis as unknown as { dbPool?: pg.Pool; dbWorker?: Worker; dbClosing?: boolean; dbSeq?: number; dbPending?: Map<number, { resolve: (rows: unknown[]) => void; reject: (error: Error) => void }> };
 
 let txQuery: ((text: string, params: unknown[]) => Promise<unknown[]>) | null = null;
 
@@ -46,6 +46,16 @@ function localQuery<T>(text: string, params: unknown[] = [], kind: "query" | "ex
       cache.dbPending?.delete(message.id);
       if (message.error) pending.reject(new Error(message.error));
       else pending.resolve(message.rows ?? []);
+    });
+    const failPending = (error: Error) => {
+      for (const pending of cache.dbPending?.values() ?? []) pending.reject(error);
+      cache.dbPending?.clear();
+      cache.dbWorker = undefined;
+    };
+    worker.on("error", (error) => failPending(error instanceof Error ? error : new Error(String(error))));
+    worker.on("exit", (code) => {
+      if (cache.dbClosing) return;
+      if (cache.dbWorker === worker) failPending(new Error(`PGlite worker exited with code ${code}`));
     });
   }
   const id = (cache.dbSeq ?? 0) + 1;
@@ -122,9 +132,11 @@ export async function withSqlTransaction<T>(fn: () => Promise<T>): Promise<T> {
 
 export async function closeLocalDbForTests(): Promise<void> {
   const worker = cache.dbWorker;
+  cache.dbClosing = true;
   cache.dbWorker = undefined;
   cache.dbPending = undefined;
   if (worker) await worker.terminate();
+  cache.dbClosing = false;
 }
 
 export async function resetLocalDbForTests(): Promise<void> {

@@ -334,7 +334,7 @@ describe("B1 unavailable store serves fresh data", () => {
       const child = productionChild;
       killProductionChild();
       const stopped = await new Promise<boolean>((resolve) => {
-        if (!child || child.exitCode !== null) {
+        if (!child || child.exitCode !== null || child.signalCode !== null) {
           resolve(true);
           return;
         }

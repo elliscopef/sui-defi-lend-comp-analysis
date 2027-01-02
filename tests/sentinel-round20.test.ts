@@ -143,7 +143,7 @@ describe("SENTINEL round 20", () => {
     const route = readFileSync("app/api/dashboard/route.ts", "utf8");
     const refresh = readFileSync("app/api/dashboard/refresh/route.ts", "utf8");
     expect(store).toContain("export function clampDisplayPayload");
-    expect(store.match(/clampDisplayPayload\(/g)?.length).toBe(7);
+    expect(store.match(/clampDisplayPayload\(/g)?.length).toBe(9);
     expect(route).toContain("getDashboard");
     expect(refresh).toContain("getDashboard");
     const healthy = {
