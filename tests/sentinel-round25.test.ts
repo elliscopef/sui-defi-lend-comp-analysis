@@ -223,6 +223,52 @@ describe("SENTINEL round 25 metadata and persistence", () => {
     expect(retried.meta.last_good_store?.status).toBe("live");
   });
 
+  it("leaves every source fingerprint unchanged when commit fails, then rewrites only the changed source", async () => {
+    const bundle = realShapedBundle();
+    h.fetchAllSources.mockResolvedValue(bundle);
+    await getDashboard({ refresh: true });
+    const before = await sql<{ source_key: string; content_fingerprint: string; fresh_fingerprint: string }>(
+      `select p.source_key, p.content_fingerprint, f.content_fingerprint as fresh_fingerprint
+         from source_last_good p
+         join source_freshness f on f.source_key = p.source_key
+        order by p.source_key`,
+    );
+    expect(before.length).toBeGreaterThan(1);
+
+    const changed = realShapedBundle();
+    if (changed.stablecoins.ok) {
+      changed.stablecoins = {
+        ...changed.stablecoins,
+        data: changed.stablecoins.data.map((row, index) =>
+          index === 0 ? { ...row, totalCirculatingUSD: { peggedUSD: 321 } } : row,
+        ),
+      };
+    }
+    h.fetchAllSources.mockResolvedValue(changed);
+    failNextLastGoodCommitForTests("commit");
+    resetDashboardMemory();
+    const failed = (await getDashboard({ refresh: true })).payload;
+    expect(failed.meta.last_good_store?.status).toBe("degraded");
+    const afterFail = await sql<{ source_key: string; content_fingerprint: string; fresh_fingerprint: string }>(
+      `select p.source_key, p.content_fingerprint, f.content_fingerprint as fresh_fingerprint
+         from source_last_good p
+         join source_freshness f on f.source_key = p.source_key
+        order by p.source_key`,
+    );
+    expect(afterFail).toEqual(before);
+
+    resetDashboardMemory();
+    const retried = (await getDashboard({ refresh: true })).payload;
+    expect(retried.meta.last_good_store?.status).toBe("live");
+    const afterRetry = await sql<{ source_key: string; content_fingerprint: string }>(
+      "select source_key, content_fingerprint from source_last_good order by source_key",
+    );
+    const changedKeys = afterRetry
+      .filter((row) => before.find((item) => item.source_key === row.source_key)?.content_fingerprint !== row.content_fingerprint)
+      .map((row) => row.source_key);
+    expect(changedKeys).toEqual(["stablecoins"]);
+  });
+
   it("writes again when the same object is mutated after it was saved", async () => {
     const payload = { total: 1 };
     await saveSourceLastGood("mutation-probe", payload, "2027-01-01T00:00:00.000Z");
