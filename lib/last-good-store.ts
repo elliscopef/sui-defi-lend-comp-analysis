@@ -119,7 +119,9 @@ function rememberLoaded(key: string, row: LastGoodRow): LastGoodRecord {
 
 export async function preloadLastGood(): Promise<void> {
   if (syncSourceMode() === "replay" || preloaded) return;
-  const rows = await sql<LastGoodRow & { source_key: string }>(
+  let rows: Array<LastGoodRow & { source_key: string }>;
+  try {
+    rows = await sql<LastGoodRow & { source_key: string }>(
     `select p.source_key,
             p.payload,
             p.fetched_at as content_fetched_at,
@@ -128,7 +130,10 @@ export async function preloadLastGood(): Promise<void> {
             f.content_fingerprint as fresh_fingerprint
        from source_last_good p
        left join source_freshness f on f.source_key = p.source_key`,
-  );
+    );
+  } catch {
+    return;
+  }
   for (const row of rows) rememberLoaded(row.source_key, row);
   preloaded = true;
 }
