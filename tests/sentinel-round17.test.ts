@@ -1,4 +1,4 @@
-import { liveShapedBundle, realShapedBundle } from "./fixture-cache";
+import { liveShapedBundle, liveShapedBundleView, realShapedBundle } from "./fixture-cache";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -50,7 +50,9 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("SENTINEL round 17 live replay and bounds", () => {
   it("replays today's captured payload with all 29 sources passing, status ok, and a saved baseline", async () => {
-    const bundle = liveBundle();
+    const bundle = liveShapedBundleView();
+    bundle.wormhole7d = coerceWormholeVolumes(bundle.wormhole7d, "wormhole 7d");
+    bundle.wormhole30d = coerceWormholeVolumes(bundle.wormhole30d, "wormhole 30d");
     const failed = DECISION_SOURCE_REGISTRY.filter((key) => {
       const result = key.startsWith("protocol:")
         ? bundle.protocols[key.slice("protocol:".length)]

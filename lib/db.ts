@@ -115,6 +115,8 @@ export async function withSqlTransaction<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+let testTxOpen = false;
+
 export async function resetLocalDbForTests(): Promise<void> {
   if ((process.env.DATABASE_URL?.trim() ?? "") !== "") {
     await sql("delete from source_last_good");
@@ -125,5 +127,8 @@ export async function resetLocalDbForTests(): Promise<void> {
     throw error;
   });
   const db = await cache.dbLocal;
-  await db.exec("truncate table source_last_good");
+  if (testTxOpen) await db.exec("rollback");
+  await db.exec("begin");
+  testTxOpen = true;
+  txQuery = async (text, params) => (await db.query(text, params)).rows;
 }

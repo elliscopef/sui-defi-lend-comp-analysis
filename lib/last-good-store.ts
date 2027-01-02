@@ -75,11 +75,7 @@ export async function commitRefreshWrites(): Promise<void> {
   const buffer = refreshBuffer;
   refreshBuffer = null;
   if (!buffer || buffer.size === 0) return;
-  const rows = [...buffer.entries()].filter(([key, row]) => {
-    const previous = memory.get(key);
-    if (previous && previous.sourceMode === row.sourceMode && previous.data === row.data) return false;
-    return committedFingerprints.get(key) !== row.serialized;
-  });
+  const rows = [...buffer.entries()].filter(([key, row]) => committedFingerprints.get(key) !== row.serialized);
   await commitRows(rows);
   for (const [key, row] of buffer.entries()) rememberCommitted(key, row);
 }
@@ -87,21 +83,18 @@ export async function commitRefreshWrites(): Promise<void> {
 export async function saveSourceLastGood(key: string, data: unknown, fetchedAt: string): Promise<void> {
   const mode = syncSourceMode();
   const serialized = JSON.stringify(data);
+  const snapshot = JSON.parse(serialized) as unknown;
   if (mode === "replay") {
-    memory.set(key, { data, fetchedAt, sourceMode: mode });
+    memory.set(key, { data: snapshot, fetchedAt, sourceMode: mode });
     return;
   }
-  const pending: PendingWrite = { data, fetchedAt, serialized, sourceMode: mode };
+  const pending: PendingWrite = { data: snapshot, fetchedAt, serialized, sourceMode: mode };
   if (refreshBuffer) {
     refreshBuffer.set(key, pending);
     return;
   }
-  const previous = memory.get(key);
-  if (
-    (previous && previous.sourceMode === mode && previous.data === data) ||
-    committedFingerprints.get(key) === serialized
-  ) {
-    memory.set(key, { data, fetchedAt, sourceMode: mode });
+  if (committedFingerprints.get(key) === serialized) {
+    memory.set(key, { data: snapshot, fetchedAt, sourceMode: mode });
     return;
   }
   await commitRows([[key, pending]]);

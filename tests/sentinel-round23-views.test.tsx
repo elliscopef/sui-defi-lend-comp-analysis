@@ -42,5 +42,5 @@ describe("SENTINEL round 23 replay labels", () => {
       expect(rendered.container.textContent ?? "").not.toContain("Live");
       rendered.unmount();
     }
-  }, 60_000);
+  });
 });

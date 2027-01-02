@@ -11,5 +11,10 @@ export function realShapedBundle(): FetchBundle {
 
 export function liveShapedBundle(): FetchBundle {
   liveParsed ??= JSON.parse(liveRaw) as FetchBundle;
-  return JSON.parse(JSON.stringify(liveParsed)) as FetchBundle;
+  return structuredClone(liveParsed);
+}
+
+export function liveShapedBundleView(): FetchBundle {
+  liveParsed ??= JSON.parse(liveRaw) as FetchBundle;
+  return liveParsed;
 }

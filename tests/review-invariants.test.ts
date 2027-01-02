@@ -362,7 +362,7 @@ describe("R1/R2 price persistence and per-coin stale marking", () => {
     expect(pool(third, POOL_B).supplied_usd).toMatchObject({ value: 500, provenance: "stale" });
     expect(pool(third, "navi-10").supplied_usd.provenance).toBe("live");
     expect((await loadSourceLastGood("coinPrices"))?.data).toEqual({ "0x0000000000000000000000000000000000000000000000000000000000000aaa::usdc::USDC": 1.1, "0x0000000000000000000000000000000000000000000000000000000000000bbb::coin::COIN": 1, "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI": 1, "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC": 1, "0x44f838219cf67b058f3b37907b655f226153c18e33dfcd0da559a844fea9b1c1::usdsui::USDSUI": 1 });
-  }, 20000);
+  });
 
   it("a retained price for a coin no pool uses does not mark the dashboard stale", async () => {
     await saveSourceLastGood(

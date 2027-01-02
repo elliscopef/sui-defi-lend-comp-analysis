@@ -63,5 +63,5 @@ describe("SENTINEL round 18 HTTP replay", () => {
     expect(payload.decision_engine.score).toBe(RECORDED_SCORE);
     expect(payload.meta.source_mode).toBe("replay");
     expect(saved?.healthyScore ?? null).toBeNull();
-  }, 60_000);
+  });
 });

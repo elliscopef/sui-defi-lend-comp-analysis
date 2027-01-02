@@ -27,6 +27,7 @@ import {
   failNextLastGoodCommitForTests,
   loadSourceLastGood,
   resetLastGoodMemory,
+  saveSourceLastGood,
 } from "../lib/last-good-store";
 
 const SUI = "0x2::sui::SUI";
@@ -150,5 +151,16 @@ describe("SENTINEL round 25 metadata and persistence", () => {
     resetDashboardMemory();
     const afterRestart = await loadSourceLastGood("stablecoins");
     expect((afterRestart?.data as Array<{ totalCirculatingUSD?: { peggedUSD?: number } }>)[0]?.totalCirculatingUSD?.peggedUSD).toBe(123);
+  });
+
+  it("writes again when the same object is mutated after it was saved", async () => {
+    const payload = { total: 1 };
+    await saveSourceLastGood("mutation-probe", payload, "2027-01-01T00:00:00.000Z");
+    payload.total = 2;
+    await saveSourceLastGood("mutation-probe", payload, "2027-01-01T00:00:01.000Z");
+    const rows = await sql<{ payload: { total: number } }>(
+      "select payload from source_last_good where source_key = 'mutation-probe'",
+    );
+    expect(rows[0]?.payload.total).toBe(2);
   });
 });

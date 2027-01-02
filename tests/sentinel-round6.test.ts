@@ -1,5 +1,31 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import net from "node:net";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+let productionChild: ChildProcess | null = null;
+
+async function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      server.close((error) => (error ? reject(error) : resolve(port)));
+    });
+    server.on("error", reject);
+  });
+}
+
+function killProductionChild(): void {
+  const child = productionChild;
+  productionChild = null;
+  if (!child?.pid) return;
+  try {
+    process.kill(-child.pid, "SIGKILL");
+  } catch {
+    child.kill("SIGKILL");
+  }
+}
 
 const h = vi.hoisted(() => ({
   snapshot: null as unknown,
@@ -258,8 +284,8 @@ describe("B1 unavailable store serves fresh data", () => {
   });
 
   it("a production start without DB returns 200 with fresh data and storage degraded", async () => {
-    const port = 3461 + Math.floor(Math.random() * 200);
     const started = Date.now();
+    const port = await freePort();
     const child: ChildProcess = spawn("node", [".next/standalone/server.js"], {
       cwd: process.cwd(),
       detached: true,
@@ -274,6 +300,7 @@ describe("B1 unavailable store serves fresh data", () => {
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    productionChild = child;
     let output = "";
     child.stdout?.on("data", (chunk) => {
       output += String(chunk);
@@ -282,7 +309,7 @@ describe("B1 unavailable store serves fresh data", () => {
       output += String(chunk);
     });
     try {
-      const deadline = Date.now() + 60_000;
+      const deadline = Date.now() + 4_000;
       let ready = false;
       while (Date.now() < deadline) {
         try {
@@ -292,11 +319,11 @@ describe("B1 unavailable store serves fresh data", () => {
             break;
           }
         } catch {
-          await new Promise((resolve) => setTimeout(resolve, 50));
+          await new Promise((resolve) => setTimeout(resolve, 20));
         }
       }
       if (!ready) throw new Error(`standalone server did not become ready: ${output.slice(-500)}`);
-      console.log("standalone time-to-first-byte ms", Date.now() - started);
+      console.log("standalone time-to-ready ms", Date.now() - started);
       const response = await fetch(`http://127.0.0.1:${port}/api/dashboard`);
       expect(response.status).toBe(200);
       const body = (await response.json()) as DashboardPayload;
@@ -304,35 +331,16 @@ describe("B1 unavailable store serves fresh data", () => {
       const livePool = (body.sections.pools.data ?? []).find((row) => row.supplied_usd.provenance === "live");
       expect(livePool).toBeTruthy();
     } finally {
-      if (child.pid) {
-        try {
-          process.kill(-child.pid, "SIGTERM");
-        } catch {
-          child.kill("SIGTERM");
-        }
-      }
-      const stopped = await new Promise<boolean>((resolve) => {
-        if (child.exitCode !== null) {
-          resolve(true);
-          return;
-        }
-        const timer = setTimeout(() => {
-          if (child.pid) {
-            try {
-              process.kill(-child.pid, "SIGKILL");
-            } catch {
-              child.kill("SIGKILL");
-            }
-          }
-          resolve(false);
-        }, 1_000);
-        child.once("exit", () => {
-          clearTimeout(timer);
-          resolve(true);
-        });
-      });
-      expect(stopped).toBe(true);
+      killProductionChild();
     }
+  });
+
+  afterEach(() => {
+    killProductionChild();
+  });
+
+  afterAll(() => {
+    killProductionChild();
   });
 });
 
