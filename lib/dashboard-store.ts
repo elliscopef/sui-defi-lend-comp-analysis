@@ -1025,5 +1025,6 @@ export async function getDashboard(opts: {
   if (refresh) lastManualAt = Date.now();
   const payload = clampDisplayPayload(applyUserIndex(await inflight));
   ensureUserIndexStarted();
+  await new Promise<void>((resolve) => setImmediate(resolve));
   return { payload, cooldown: false, cooldownRemainingMs: 0 };
 }
