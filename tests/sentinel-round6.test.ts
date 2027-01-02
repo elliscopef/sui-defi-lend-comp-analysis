@@ -331,7 +331,20 @@ describe("B1 unavailable store serves fresh data", () => {
       const livePool = (body.sections.pools.data ?? []).find((row) => row.supplied_usd.provenance === "live");
       expect(livePool).toBeTruthy();
     } finally {
+      const child = productionChild;
       killProductionChild();
+      const stopped = await new Promise<boolean>((resolve) => {
+        if (!child || child.exitCode !== null) {
+          resolve(true);
+          return;
+        }
+        const timer = setTimeout(() => resolve(false), 2_000);
+        child.once("exit", () => {
+          clearTimeout(timer);
+          resolve(true);
+        });
+      });
+      expect(stopped).toBe(true);
     }
   });
 

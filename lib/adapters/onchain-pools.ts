@@ -130,9 +130,11 @@ export async function fetchCoinMetadata(coinTypes: string[]): Promise<Map<string
     for (const [coin, meta] of rows) out.set(coin, meta);
   }
   const missing = unique.filter((coin) => !out.has(coin));
-  const retried = await Promise.all(missing.map((coin) => fetchMetadataChunk([coin])));
-  for (const rows of retried) {
-    for (const [found, meta] of rows) out.set(found, meta);
+  if (missing.length > 0) {
+    const retried = await Promise.all(metadataChunks(missing).map((chunk) => fetchMetadataChunk(chunk)));
+    for (const rows of retried) {
+      for (const [found, meta] of rows) out.set(found, meta);
+    }
   }
   for (const coin of unique) {
     if (!out.has(coin)) throw new Error(`coin metadata missing for ${coin}`);

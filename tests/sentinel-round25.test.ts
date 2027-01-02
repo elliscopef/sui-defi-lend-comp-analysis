@@ -153,6 +153,22 @@ describe("SENTINEL round 25 metadata and persistence", () => {
     expect((afterRestart?.data as Array<{ totalCirculatingUSD?: { peggedUSD?: number } }>)[0]?.totalCirculatingUSD?.peggedUSD).toBe(123);
   });
 
+  it.each(["mid", "commit"] as const)("rolls back a %s failure and accepts a later read and retry", async (mode) => {
+    const bundle = realShapedBundle();
+    h.fetchAllSources.mockResolvedValue(bundle);
+    failNextLastGoodCommitForTests(mode);
+    resetDashboardMemory();
+    const failed = (await getDashboard({ refresh: true })).payload;
+    expect(failed.overallStatus).not.toBe("ok");
+    const rows = await sql<{ n: number }>("select count(*)::int as n from source_last_good");
+    expect(rows[0]?.n ?? 0).toBe(0);
+    resetDashboardMemory();
+    const retried = (await getDashboard({ refresh: true })).payload;
+    expect(retried.meta.last_good_store?.status).toBe("live");
+    const written = await sql<{ n: number }>("select count(*)::int as n from source_last_good");
+    expect(written[0]?.n ?? 0).toBeGreaterThan(0);
+  });
+
   it("writes again when the same object is mutated after it was saved", async () => {
     const payload = { total: 1 };
     await saveSourceLastGood("mutation-probe", payload, "2027-01-01T00:00:00.000Z");

@@ -1,10 +1,9 @@
-import { readdir, readFile } from "node:fs/promises";
-import { PGlite } from "@electric-sql/pglite";
+import { Worker } from "node:worker_threads";
 import pg from "pg";
 
 const databaseUrl = process.env.DATABASE_URL?.trim() ?? "";
 const published = (process.env.CURSOR_APP_ID?.trim() ?? "") !== "";
-const cache = globalThis as unknown as { dbPool?: pg.Pool; dbLocal?: Promise<PGlite> };
+const cache = globalThis as unknown as { dbPool?: pg.Pool; dbWorker?: Worker; dbSeq?: number; dbPending?: Map<number, { resolve: (rows: unknown[]) => void; reject: (error: Error) => void }> };
 
 let txQuery: ((text: string, params: unknown[]) => Promise<unknown[]>) | null = null;
 
@@ -27,36 +26,34 @@ export async function sql<T = Record<string, unknown>>(
   if (published && !building) {
     throw new Error("DATABASE_URL is not set: declare the database in cursor-app.json and publish again");
   }
-  cache.dbLocal ??= startLocal().catch((error: unknown) => {
-    cache.dbLocal = undefined;
-    throw error;
-  });
-  return (await (await cache.dbLocal).query<T>(text, params)).rows;
+  return localQuery<T>(text, params);
 }
 
-async function startLocal(): Promise<PGlite> {
+function localQuery<T>(text: string, params: unknown[] = [], kind: "query" | "exec" = "query"): Promise<T[]> {
   if (process.env.NODE_ENV === "production") {
-    throw new Error("DATABASE_URL is not set: production last-good storage requires the app Postgres database");
+    return Promise.reject(new Error("DATABASE_URL is not set: production last-good storage requires the app Postgres database"));
   }
-  const db = new PGlite(process.env.VITEST === "true" ? undefined : ".pglite");
-  try {
-    await db.exec("create table if not exists schema_migrations (name text primary key)");
-    const done = new Set(
-      (await db.query<{ name: string }>("select name from schema_migrations")).rows.map((r) => r.name),
-    );
-    const files = (await readdir("migrations").catch(() => [])).filter((f) => f.endsWith(".sql")).sort();
-    for (const file of files.filter((f) => !done.has(f))) {
-      const migration = await readFile(`migrations/${file}`, "utf8");
-      await db.transaction(async (tx) => {
-        await tx.exec(migration);
-        await tx.query("insert into schema_migrations (name) values ($1)", [file]);
-      });
-    }
-    return db;
-  } catch (error) {
-    await db.close().catch(() => undefined);
-    throw error;
+  if (!cache.dbWorker) {
+    const worker = new Worker(new URL("./pglite-worker.mjs", import.meta.url), {
+      workerData: { dataDir: process.env.VITEST === "true" ? null : ".pglite" },
+    });
+    cache.dbWorker = worker;
+    cache.dbPending = new Map();
+    cache.dbSeq = 0;
+    worker.on("message", (message: { id: number; rows?: unknown[]; error?: string }) => {
+      const pending = cache.dbPending?.get(message.id);
+      if (!pending) return;
+      cache.dbPending?.delete(message.id);
+      if (message.error) pending.reject(new Error(message.error));
+      else pending.resolve(message.rows ?? []);
+    });
   }
+  const id = (cache.dbSeq ?? 0) + 1;
+  cache.dbSeq = id;
+  return new Promise((resolve, reject) => {
+    cache.dbPending?.set(id, { resolve: (rows) => resolve(rows as T[]), reject });
+    cache.dbWorker?.postMessage({ id, kind, text, params });
+  });
 }
 
 let postgresUnreachable = false;
@@ -77,8 +74,21 @@ export function storeDurability(): {
   return { durable: true, kind: "pglite-file" };
 }
 
+let savepointSeq = 0;
+
 export async function withSqlTransaction<T>(fn: () => Promise<T>): Promise<T> {
-  if (txQuery) return fn();
+  if (txQuery) {
+    const name = `sp_${++savepointSeq}`;
+    await txQuery(`savepoint ${name}`, []);
+    try {
+      const result = await fn();
+      await txQuery(`release savepoint ${name}`, []);
+      return result;
+    } catch (error) {
+      await txQuery(`rollback to savepoint ${name}`, []);
+      throw error;
+    }
+  }
   if (databaseUrl !== "") {
     cache.dbPool ??= new pg.Pool({ connectionString: databaseUrl, max: 5 });
     const client = await cache.dbPool.connect();
@@ -96,39 +106,32 @@ export async function withSqlTransaction<T>(fn: () => Promise<T>): Promise<T> {
       client.release();
     }
   }
-  cache.dbLocal ??= startLocal().catch((error: unknown) => {
-    cache.dbLocal = undefined;
-    throw error;
-  });
-  const db = await cache.dbLocal;
-  await db.exec("begin");
-  txQuery = async (text, params) => (await db.query(text, params)).rows;
+  await localQuery("begin", [], "exec");
+  txQuery = (text, params) => localQuery(text, params);
   try {
     const result = await fn();
-    await db.exec("commit");
+    await localQuery("commit", [], "exec");
     return result;
   } catch (error) {
-    await db.exec("rollback").catch(() => undefined);
+    await localQuery("rollback", [], "exec").catch(() => undefined);
     throw error;
   } finally {
     txQuery = null;
   }
 }
 
-let testTxOpen = false;
+export async function closeLocalDbForTests(): Promise<void> {
+  const worker = cache.dbWorker;
+  cache.dbWorker = undefined;
+  cache.dbPending = undefined;
+  if (worker) await worker.terminate();
+}
 
 export async function resetLocalDbForTests(): Promise<void> {
   if ((process.env.DATABASE_URL?.trim() ?? "") !== "") {
     await sql("delete from source_last_good");
     return;
   }
-  cache.dbLocal ??= startLocal().catch((error: unknown) => {
-    cache.dbLocal = undefined;
-    throw error;
-  });
-  const db = await cache.dbLocal;
-  if (testTxOpen) await db.exec("rollback");
-  await db.exec("begin");
-  testTxOpen = true;
-  txQuery = async (text, params) => (await db.query(text, params)).rows;
+  txQuery = null;
+  await localQuery("truncate table source_last_good", [], "exec");
 }

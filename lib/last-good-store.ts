@@ -19,6 +19,7 @@ const memory = new Map<string, LastGoodRecord>();
 const committedFingerprints = new Map<string, string>();
 let refreshBuffer: Map<string, PendingWrite> | null = null;
 let failNextCommit = false;
+let failCommitMode: "before" | "mid" | "commit" | null = null;
 
 onSourceModeChange(() => {
   for (const [key, record] of memory) {
@@ -32,9 +33,10 @@ export function resetLastGoodMemory(): void {
   refreshBuffer = null;
 }
 
-export function failNextLastGoodCommitForTests(): void {
+export function failNextLastGoodCommitForTests(mode: "before" | "mid" | "commit" = "before"): void {
   if (process.env.VITEST !== "true") throw new Error("commit failure injection is test-only");
   failNextCommit = true;
+  failCommitMode = mode;
 }
 
 export function beginRefreshWrites(): void {
@@ -46,13 +48,22 @@ export function abortRefreshWrites(): void {
 }
 
 async function commitRows(rows: Array<[string, PendingWrite]>): Promise<void> {
+  const mode = failNextCommit ? failCommitMode : null;
   if (failNextCommit) {
     failNextCommit = false;
-    throw new Error("injected last-good commit failure");
+    failCommitMode = null;
   }
+  if (mode === "before") throw new Error("injected last-good commit failure");
   if (rows.length === 0) return;
   await withSqlTransaction(async () => {
-    for (const [key, row] of rows) {
+    const params: unknown[] = [];
+    const values = rows.map(([key, row], index) => {
+      params.push(key, row.serialized, row.fetchedAt);
+      const base = index * 3;
+      return `($${base + 1}, $${base + 2}::jsonb, $${base + 3}::timestamptz, now())`;
+    });
+    if (mode === "mid") {
+      const [key, row] = rows[0];
       await sql(
         `insert into source_last_good (source_key, payload, fetched_at, updated_at)
          values ($1, $2::jsonb, $3::timestamptz, now())
@@ -62,7 +73,18 @@ async function commitRows(rows: Array<[string, PendingWrite]>): Promise<void> {
                updated_at = now()`,
         [key, row.serialized, row.fetchedAt],
       );
+      throw new Error("injected last-good commit failure");
     }
+    await sql(
+      `insert into source_last_good (source_key, payload, fetched_at, updated_at)
+       values ${values.join(",")}
+       on conflict (source_key) do update
+         set payload = excluded.payload,
+             fetched_at = excluded.fetched_at,
+             updated_at = now()`,
+      params,
+    );
+    if (mode === "commit") throw new Error("injected last-good commit failure");
   });
 }
 

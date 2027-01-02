@@ -488,6 +488,7 @@ describe("SENTINEL round 14 sweep chunks", () => {
 
   it.each(round14Chunks.map((chunk, index) => ({ index, chunk })))("strict sweep chunk $index stays non-offensive", async ({ chunk }) => {
     for (const failed of chunk) {
+      await Promise.resolve();
       const bundle = positiveMacro(realBundle());
       for (const item of failed) {
         if (item.mode === "503") setSource(bundle, item.key, fail(`${item.key} 503`));

@@ -312,17 +312,16 @@ async function scanFluid(): Promise<{
       if (coin) lendingCoins.push(coin);
     }
   });
-  const lendingSymbols = new Map<string, string>();
-  for (const coin of lendingCoins) {
-    const symbol = normalizeSymbol(await fetchCoinSymbol(coin));
-    if (symbol) lendingSymbols.set(poolKeyForSymbol(symbol), coin);
-  }
-
   const coinTypes = [
-    ...lendingSymbols.values(),
+    ...lendingCoins,
     ...[...vaults.values()].flatMap((v) => [v.supply, v.borrow].filter((x): x is string => Boolean(x))),
   ];
   const symbolForLeg = await buildSymbolLookup(coinTypes);
+  const lendingSymbols = new Map<string, string>();
+  for (const coin of lendingCoins) {
+    const symbol = symbolForLeg(coin);
+    if (symbol) lendingSymbols.set(poolKeyForSymbol(symbol), coin);
+  }
 
   const caps: OwnerCap[] = [];
   const ownersByVault = new Map<string, Set<string>>();

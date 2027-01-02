@@ -1,4 +1,4 @@
-import { liveShapedBundle, liveShapedBundleView, realShapedBundle } from "./fixture-cache";
+import { realShapedBundle } from "./fixture-cache";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -27,7 +27,7 @@ import { emptyUserIndexSnapshot } from "../lib/user-index/scan";
 import { parseWormholeDecimal } from "../lib/finite";
 
 function liveBundle(): FetchBundle {
-  const bundle = liveShapedBundle();
+  const bundle = JSON.parse(readFileSync("tests/fixtures/r17-captured-payload.json", "utf8")) as FetchBundle;
   bundle.wormhole7d = coerceWormholeVolumes(bundle.wormhole7d, "wormhole 7d");
   bundle.wormhole30d = coerceWormholeVolumes(bundle.wormhole30d, "wormhole 30d");
   return bundle;
@@ -50,7 +50,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("SENTINEL round 17 live replay and bounds", () => {
   it("replays today's captured payload with all 29 sources passing, status ok, and a saved baseline", async () => {
-    const bundle = liveShapedBundleView();
+    const bundle = JSON.parse(readFileSync("tests/fixtures/r17-captured-payload.json", "utf8")) as FetchBundle;
     bundle.wormhole7d = coerceWormholeVolumes(bundle.wormhole7d, "wormhole 7d");
     bundle.wormhole30d = coerceWormholeVolumes(bundle.wormhole30d, "wormhole 30d");
     const failed = DECISION_SOURCE_REGISTRY.filter((key) => {

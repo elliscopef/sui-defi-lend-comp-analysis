@@ -37,6 +37,7 @@ yarn-error.log*
 .vercel
 
 .pglite/
+tests/fixtures/http-2027-01-01/split/
 lib/build-info.json
 
 # typescript

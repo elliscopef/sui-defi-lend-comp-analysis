@@ -293,6 +293,9 @@ describe("SENTINEL round 16 sweep chunks", () => {
   });
 
   it.each(round16Chunks().map((chunk, index) => ({ index, chunk })))("sweep chunk $index stays non-offensive and unsaved", async ({ chunk }) => {
-    for (const item of chunk) await runRound16Case(item);
+    for (const item of chunk) {
+      await Promise.resolve();
+      await runRound16Case(item);
+    }
   });
 });

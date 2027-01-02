@@ -6,6 +6,7 @@ export default defineConfig({
     environment: "node",
     include: ["tests/**/*.test.ts", "tests/**/*.test.tsx"],
     globalSetup: ["tests/global-setup.ts"],
+    setupFiles: ["tests/setup-event-loop.ts"],
   },
   esbuild: {
     jsx: "automatic",
