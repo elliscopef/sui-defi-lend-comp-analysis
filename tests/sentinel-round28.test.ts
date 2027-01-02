@@ -193,9 +193,12 @@ describe("SENTINEL round 28 cache after a failed write", () => {
     h.fetchAllSources.mockResolvedValue(original);
     resetRefreshCooldownForTests();
     const originalAgain = (await getDashboard({ refresh: true })).payload;
-    const stored = await sql<{ payload: Array<{ totalCirculatingUSD?: { peggedUSD?: number } }> }>(
+    const storedRows = await sql<{ payload: string }>(
       "select payload from source_last_good where source_key = 'stablecoins'",
     );
+    const stored = storedRows.map((row) => ({
+      payload: JSON.parse(row.payload) as Array<{ totalCirculatingUSD?: { peggedUSD?: number } }>,
+    }));
     expect(stored[0]?.payload[0]?.totalCirculatingUSD?.peggedUSD).not.toBe(55);
     if (originalAgain.overallStatus === "ok") {
       expect(stored[0]?.payload[0]?.totalCirculatingUSD?.peggedUSD).toBe(

@@ -29,40 +29,56 @@ export async function sql<T = Record<string, unknown>>(
   return localQuery<T>(text, params);
 }
 
+function ensureLocalWorker(): void {
+  if (cache.dbWorker) return;
+  const worker = new Worker(new URL("./pglite-worker.mjs", import.meta.url), {
+    workerData: { dataDir: process.env.VITEST === "true" ? null : ".pglite" },
+  });
+  cache.dbWorker = worker;
+  cache.dbPending = new Map();
+  cache.dbSeq = 0;
+  worker.on("message", (message: { id: number; rows?: unknown[]; error?: string }) => {
+    const pending = cache.dbPending?.get(message.id);
+    if (!pending) return;
+    cache.dbPending?.delete(message.id);
+    if (message.error) pending.reject(new Error(message.error));
+    else pending.resolve(message.rows ?? []);
+  });
+  const failPending = (error: Error) => {
+    for (const pending of cache.dbPending?.values() ?? []) pending.reject(error);
+    cache.dbPending?.clear();
+    cache.dbWorker = undefined;
+  };
+  worker.on("error", (error) => failPending(error instanceof Error ? error : new Error(String(error))));
+  worker.on("exit", (code) => {
+    if (cache.dbClosing) return;
+    if (cache.dbWorker === worker) failPending(new Error(`PGlite worker exited with code ${code}`));
+  });
+}
+
 function localQuery<T>(text: string, params: unknown[] = [], kind: "query" | "exec" = "query"): Promise<T[]> {
   if (process.env.NODE_ENV === "production") {
     return Promise.reject(new Error("DATABASE_URL is not set: production last-good storage requires the app Postgres database"));
   }
-  if (!cache.dbWorker) {
-    const worker = new Worker(new URL("./pglite-worker.mjs", import.meta.url), {
-      workerData: { dataDir: process.env.VITEST === "true" ? null : ".pglite" },
-    });
-    cache.dbWorker = worker;
-    cache.dbPending = new Map();
-    cache.dbSeq = 0;
-    worker.on("message", (message: { id: number; rows?: unknown[]; error?: string }) => {
-      const pending = cache.dbPending?.get(message.id);
-      if (!pending) return;
-      cache.dbPending?.delete(message.id);
-      if (message.error) pending.reject(new Error(message.error));
-      else pending.resolve(message.rows ?? []);
-    });
-    const failPending = (error: Error) => {
-      for (const pending of cache.dbPending?.values() ?? []) pending.reject(error);
-      cache.dbPending?.clear();
-      cache.dbWorker = undefined;
-    };
-    worker.on("error", (error) => failPending(error instanceof Error ? error : new Error(String(error))));
-    worker.on("exit", (code) => {
-      if (cache.dbClosing) return;
-      if (cache.dbWorker === worker) failPending(new Error(`PGlite worker exited with code ${code}`));
-    });
-  }
+  ensureLocalWorker();
   const id = (cache.dbSeq ?? 0) + 1;
   cache.dbSeq = id;
   return new Promise((resolve, reject) => {
     cache.dbPending?.set(id, { resolve: (rows) => resolve(rows as T[]), reject });
     cache.dbWorker?.postMessage({ id, kind, text, params });
+  });
+}
+
+export function localBatch(steps: Array<{ kind: "query" | "exec"; text: string; params?: unknown[] }>): Promise<unknown[][]> {
+  if ((process.env.DATABASE_URL?.trim() ?? "") !== "") {
+    return Promise.reject(new Error("local batch requires the embedded database"));
+  }
+  ensureLocalWorker();
+  const id = (cache.dbSeq ?? 0) + 1;
+  cache.dbSeq = id;
+  return new Promise((resolve, reject) => {
+    cache.dbPending?.set(id, { resolve: (rows) => resolve(rows as unknown[][]), reject });
+    cache.dbWorker?.postMessage({ id, kind: "batch", steps });
   });
 }
 

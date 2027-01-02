@@ -247,7 +247,7 @@ function round12Cases(): Array<Array<{ key: string; mode: string }>> {
 }
 
 const round12Chunks: Array<Array<Array<{ key: string; mode: string }>>> = [];
-for (let i = 0; i < round12Cases().length; i += 6) round12Chunks.push(round12Cases().slice(i, i + 6));
+for (let i = 0; i < round12Cases().length; i += 30) round12Chunks.push(round12Cases().slice(i, i + 30));
 
 describe("SENTINEL round 12 sweep chunks", () => {
   beforeEach(async () => {

@@ -1,4 +1,5 @@
-import { sql, withSqlTransaction } from "./db";
+import { createHash } from "node:crypto";
+import { localBatch, sql, withSqlTransaction } from "./db";
 import type { FetchResult } from "./http";
 import { currentSourceMode, onSourceModeChange, syncSourceMode, type SourceMode } from "./source-mode";
 
@@ -14,6 +15,15 @@ interface PendingWrite {
   serialized: string;
   fingerprint: string;
   sourceMode: SourceMode;
+  snapshotted: boolean;
+}
+
+function snapshotPending(row: PendingWrite): unknown {
+  if (!row.snapshotted) {
+    row.data = JSON.parse(row.serialized) as unknown;
+    row.snapshotted = true;
+  }
+  return row.data;
 }
 
 const VOLATILE_KEYS = new Set([
@@ -25,12 +35,25 @@ const VOLATILE_KEYS = new Set([
   "updated_at",
 ]);
 
+function hashText(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
 export function contentFingerprint(data: unknown): string {
-  return JSON.stringify(data, (key, value) => (VOLATILE_KEYS.has(key) ? undefined : value));
+  return hashText(JSON.stringify(data, (key, value) => (VOLATILE_KEYS.has(key) ? undefined : value)));
+}
+
+function fingerprintSerialized(serialized: string, snapshot: unknown): string {
+  for (const key of VOLATILE_KEYS) {
+    if (serialized.includes(`"${key}"`)) return contentFingerprint(snapshot);
+  }
+  return hashText(serialized);
 }
 
 const memory = new Map<string, LastGoodRecord>();
 const committedFingerprints = new Map<string, string>();
+const absentKeys = new Set<string>();
+let preloaded = false;
 let refreshBuffer: Map<string, PendingWrite> | null = null;
 let failNextCommit = false;
 let failCommitMode: "before" | "mid" | "commit" | "freshness" | null = null;
@@ -44,6 +67,8 @@ onSourceModeChange(() => {
 export function resetLastGoodMemory(): void {
   memory.clear();
   committedFingerprints.clear();
+  absentKeys.clear();
+  preloaded = false;
   refreshBuffer = null;
 }
 
@@ -62,38 +87,80 @@ export function abortRefreshWrites(): void {
 }
 
 function rememberCommitted(key: string, row: PendingWrite): void {
-  memory.set(key, { data: row.data, fetchedAt: row.fetchedAt, sourceMode: row.sourceMode });
+  memory.set(key, { data: snapshotPending(row), fetchedAt: row.fetchedAt, sourceMode: row.sourceMode });
   committedFingerprints.set(key, row.fingerprint);
+  absentKeys.delete(key);
 }
 
-async function writeFreshness(rows: Array<[string, PendingWrite]>): Promise<void> {
-  if (rows.length === 0) return;
+type LastGoodRow = {
+  source_key?: string;
+  payload: unknown;
+  content_fetched_at: string | Date;
+  content_fingerprint: string | null;
+  fresh_fetched_at: string | Date | null;
+  fresh_fingerprint: string | null;
+};
+
+function rememberLoaded(key: string, row: LastGoodRow): LastGoodRecord {
+  const data = typeof row.payload === "string" ? (JSON.parse(row.payload) as unknown) : row.payload;
+  const fingerprint = row.content_fingerprint ?? contentFingerprint(data);
+  const freshMatches = row.fresh_fingerprint != null && row.fresh_fingerprint === fingerprint && row.fresh_fetched_at != null;
+  const fetched = freshMatches ? row.fresh_fetched_at : row.content_fetched_at;
+  const record: LastGoodRecord = {
+    data,
+    fetchedAt: typeof fetched === "string" ? fetched : fetched!.toISOString(),
+    sourceMode: "live",
+  };
+  memory.set(key, record);
+  committedFingerprints.set(key, fingerprint);
+  absentKeys.delete(key);
+  return record;
+}
+
+export async function preloadLastGood(): Promise<void> {
+  if (syncSourceMode() === "replay" || preloaded) return;
+  const rows = await sql<LastGoodRow & { source_key: string }>(
+    `select p.source_key,
+            p.payload,
+            p.fetched_at as content_fetched_at,
+            p.content_fingerprint,
+            f.fetched_at as fresh_fetched_at,
+            f.content_fingerprint as fresh_fingerprint
+       from source_last_good p
+       left join source_freshness f on f.source_key = p.source_key`,
+  );
+  for (const row of rows) rememberLoaded(row.source_key, row);
+  preloaded = true;
+}
+
+function freshnessStatement(rows: Array<[string, PendingWrite]>): { kind: "query"; text: string; params: unknown[] } {
   const params: unknown[] = [];
   const values = rows.map(([key, row], index) => {
     params.push(key, row.fetchedAt, row.fingerprint);
     const base = index * 3;
     return `($${base + 1}, $${base + 2}::timestamptz, $${base + 3})`;
   });
-  await sql(
-    `insert into source_freshness (source_key, fetched_at, content_fingerprint)
+  return {
+    kind: "query",
+    text: `insert into source_freshness (source_key, fetched_at, content_fingerprint)
      values ${values.join(",")}
      on conflict (source_key) do update
        set fetched_at = excluded.fetched_at,
            content_fingerprint = excluded.content_fingerprint`,
     params,
-  );
+  };
 }
 
-async function writeChangedRows(rows: Array<[string, PendingWrite]>): Promise<void> {
-  if (rows.length === 0) return;
+function changedStatement(rows: Array<[string, PendingWrite]>): { kind: "query"; text: string; params: unknown[] } {
   const params: unknown[] = [];
   const values = rows.map(([key, row], index) => {
     params.push(key, row.serialized, row.fetchedAt, row.fingerprint);
     const base = index * 4;
-    return `($${base + 1}, $${base + 2}::jsonb, $${base + 3}::timestamptz, now(), $${base + 4})`;
+    return `($${base + 1}, $${base + 2}, $${base + 3}::timestamptz, now(), $${base + 4})`;
   });
-  await sql(
-    `insert into source_last_good (source_key, payload, fetched_at, updated_at, content_fingerprint)
+  return {
+    kind: "query",
+    text: `insert into source_last_good (source_key, payload, fetched_at, updated_at, content_fingerprint)
      values ${values.join(",")}
      on conflict (source_key) do update
        set payload = excluded.payload,
@@ -101,7 +168,19 @@ async function writeChangedRows(rows: Array<[string, PendingWrite]>): Promise<vo
            content_fingerprint = excluded.content_fingerprint,
            updated_at = now()`,
     params,
-  );
+  };
+}
+
+async function writeFreshness(rows: Array<[string, PendingWrite]>): Promise<void> {
+  if (rows.length === 0) return;
+  const statement = freshnessStatement(rows);
+  await sql(statement.text, statement.params);
+}
+
+async function writeChangedRows(rows: Array<[string, PendingWrite]>): Promise<void> {
+  if (rows.length === 0) return;
+  const statement = changedStatement(rows);
+  await sql(statement.text, statement.params);
 }
 
 export async function commitRefreshWrites(): Promise<void> {
@@ -116,16 +195,28 @@ export async function commitRefreshWrites(): Promise<void> {
   if (mode === "before") throw new Error("injected last-good commit failure");
   const changed = [...buffer.entries()].filter(([key, row]) => committedFingerprints.get(key) !== row.fingerprint);
   const unchanged = [...buffer.entries()].filter(([key, row]) => committedFingerprints.get(key) === row.fingerprint);
-  await withSqlTransaction(async () => {
-    if (mode === "mid" && changed.length > 0) {
-      await writeChangedRows(changed.slice(0, 1));
-      throw new Error("injected last-good commit failure");
-    }
-    await writeChangedRows(changed);
-    if (mode === "freshness") throw new Error("injected freshness write failure");
-    await writeFreshness([...changed, ...unchanged]);
-    if (mode === "commit") throw new Error("injected last-good commit failure");
-  });
+  const embedded = (process.env.DATABASE_URL?.trim() ?? "") === "";
+  if (!mode && embedded) {
+    const steps: Array<{ kind: "query" | "exec"; text: string; params?: unknown[] }> = [{ kind: "exec", text: "begin" }];
+    if (changed.length > 0) steps.push(changedStatement(changed));
+    const freshRows = [...changed, ...unchanged];
+    if (freshRows.length > 0) steps.push(freshnessStatement(freshRows));
+    steps.push({ kind: "exec", text: "commit" });
+    const writing = localBatch(steps);
+    for (const row of buffer.values()) snapshotPending(row);
+    await writing;
+  } else {
+    await withSqlTransaction(async () => {
+      if (mode === "mid" && changed.length > 0) {
+        await writeChangedRows(changed.slice(0, 1));
+        throw new Error("injected last-good commit failure");
+      }
+      await writeChangedRows(changed);
+      if (mode === "freshness") throw new Error("injected freshness write failure");
+      await writeFreshness([...changed, ...unchanged]);
+      if (mode === "commit") throw new Error("injected last-good commit failure");
+    });
+  }
   for (const [key, row] of buffer.entries()) rememberCommitted(key, row);
 }
 
@@ -136,13 +227,13 @@ export async function saveSourceLastGood(key: string, data: unknown, fetchedAt: 
     return;
   }
   const serialized = JSON.stringify(data);
-  const snapshot = JSON.parse(serialized) as unknown;
-  const fingerprint = contentFingerprint(snapshot);
-  const pending: PendingWrite = { data: snapshot, fetchedAt, serialized, fingerprint, sourceMode: mode };
+  const fingerprint = fingerprintSerialized(serialized, data);
+  const pending: PendingWrite = { data, fetchedAt, serialized, fingerprint, sourceMode: mode, snapshotted: false };
   if (refreshBuffer) {
     refreshBuffer.set(key, pending);
     return;
   }
+  snapshotPending(pending);
   if (committedFingerprints.get(key) === fingerprint) {
     await withSqlTransaction(async () => {
       await writeFreshness([[key, pending]]);
@@ -165,7 +256,7 @@ export async function loadSourceLastGood(key: string): Promise<LastGoodRecord | 
   const mode = syncSourceMode();
   const pending = refreshBuffer?.get(key);
   if (pending && pending.sourceMode === mode) {
-    return { data: pending.data, fetchedAt: pending.fetchedAt, sourceMode: pending.sourceMode };
+    return { data: snapshotPending(pending), fetchedAt: pending.fetchedAt, sourceMode: pending.sourceMode };
   }
   const cached = memory.get(key);
   if (cached) {
@@ -174,13 +265,8 @@ export async function loadSourceLastGood(key: string): Promise<LastGoodRecord | 
     return cached;
   }
   if (mode === "replay") return null;
-  const rows = await sql<{
-    payload: unknown;
-    content_fetched_at: string | Date;
-    content_fingerprint: string | null;
-    fresh_fetched_at: string | Date | null;
-    fresh_fingerprint: string | null;
-  }>(
+  if (preloaded || absentKeys.has(key)) return null;
+  const rows = await sql<LastGoodRow>(
     `select p.payload,
             p.fetched_at as content_fetched_at,
             p.content_fingerprint,
@@ -192,18 +278,11 @@ export async function loadSourceLastGood(key: string): Promise<LastGoodRecord | 
     [key],
   );
   const row = rows[0];
-  if (!row) return null;
-  const fingerprint = row.content_fingerprint ?? contentFingerprint(row.payload);
-  const freshMatches = row.fresh_fingerprint != null && row.fresh_fingerprint === fingerprint && row.fresh_fetched_at != null;
-  const fetched = freshMatches ? row.fresh_fetched_at : row.content_fetched_at;
-  const record: LastGoodRecord = {
-    data: row.payload,
-    fetchedAt: typeof fetched === "string" ? fetched : fetched!.toISOString(),
-    sourceMode: "live",
-  };
-  memory.set(key, record);
-  committedFingerprints.set(key, fingerprint);
-  return record;
+  if (!row) {
+    absentKeys.add(key);
+    return null;
+  }
+  return rememberLoaded(key, row);
 }
 
 export async function persistSuccessfulSources(

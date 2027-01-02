@@ -134,16 +134,17 @@ describe("SENTINEL round 25 metadata and persistence", () => {
     resetDashboardMemory();
     const failed = (await getDashboard({ refresh: true })).payload;
     expect(failed.overallStatus).not.toBe("ok");
-    const stale = await sql<{ payload: Array<{ totalCirculatingUSD?: { peggedUSD?: number } }> }>(
+    const stale = await sql<{ payload: string }>(
       "select payload from source_last_good where source_key = 'stablecoins'",
     );
-    expect(stale[0]?.payload[0]?.totalCirculatingUSD?.peggedUSD).not.toBe(123);
+    expect(JSON.parse(stale[0]?.payload ?? "[]")[0]?.totalCirculatingUSD?.peggedUSD).not.toBe(123);
 
     resetDashboardMemory();
     const retried = (await getDashboard({ refresh: true })).payload;
-    const written = await sql<{ payload: Array<{ totalCirculatingUSD?: { peggedUSD?: number } }> }>(
+    const writtenRows = await sql<{ payload: string }>(
       "select payload from source_last_good where source_key = 'stablecoins'",
     );
+    const written = writtenRows.map((row) => ({ payload: JSON.parse(row.payload) as Array<{ totalCirculatingUSD?: { peggedUSD?: number } }> }));
     expect(written[0]?.payload[0]?.totalCirculatingUSD?.peggedUSD).toBe(123);
     expect(retried.meta.last_good_store?.status).toBe("live");
 
@@ -227,9 +228,9 @@ describe("SENTINEL round 25 metadata and persistence", () => {
     await saveSourceLastGood("mutation-probe", payload, "2027-01-01T00:00:00.000Z");
     payload.total = 2;
     await saveSourceLastGood("mutation-probe", payload, "2027-01-01T00:00:01.000Z");
-    const rows = await sql<{ payload: { total: number } }>(
+    const rows = await sql<{ payload: string }>(
       "select payload from source_last_good where source_key = 'mutation-probe'",
     );
-    expect(rows[0]?.payload.total).toBe(2);
+    expect((JSON.parse(rows[0]?.payload ?? "{}") as { total: number }).total).toBe(2);
   });
 });

@@ -23,6 +23,7 @@ import {
   beginRefreshWrites,
   commitRefreshWrites,
   loadSourceLastGood,
+  preloadLastGood,
   persistSuccessfulSources,
   restoreFailedSources,
   saveSourceLastGood,
@@ -706,6 +707,7 @@ async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promis
   beginRefreshWrites();
   let built: DashboardPayload | null = null;
   try {
+    await preloadLastGood();
     built = await buildFreshPayloadUncommitted(trigger);
     await commitRefreshWrites();
     return built;
@@ -867,7 +869,7 @@ async function buildFreshPayloadUncommitted(trigger: "manual" | "auto" | "initia
   if (merged.meta.served_from_last_good || Object.values(merged.sections).some((section) => section.status === "degraded")) {
     merged = rescoreDecisionFromPayload(merged, safety);
   }
-  const registry = registryStatus(fetched, staleKeys);
+  const registry = registryStatus(fetched, staleKeys, undefined, [], true);
   const freshMissingRequired = missingRequiredNow(rawFetched);
   const inputsComplete = decisionInputsComplete(merged);
   registryHealthy = registry.healthy && inputsComplete && !merged.meta.served_from_last_good && freshMissingRequired.length === 0;

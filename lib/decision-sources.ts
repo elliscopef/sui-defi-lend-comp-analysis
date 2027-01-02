@@ -716,12 +716,14 @@ export function registryStatus(
   staleKeys: string[] = [],
   previousMembers?: SourceMembership,
   delisted: string[] = [],
+  alreadyValidated = false,
 ): { healthy: boolean; failed: string[] } {
   const stale = new Set(staleKeys);
   const failed: string[] = [];
   for (const key of DECISION_SOURCE_REGISTRY) {
     const result = resultFor(bundle, key);
-    if (!result || !result.ok || sourceIsIncomplete(key, result, { bundle, previousMembers, delisted }) || stale.has(key)) failed.push(key);
+    const incomplete = !alreadyValidated && result?.ok === true && sourceIsIncomplete(key, result, { bundle, previousMembers, delisted });
+    if (!result || !result.ok || incomplete || stale.has(key)) failed.push(key);
   }
   return { healthy: failed.length === 0, failed };
 }

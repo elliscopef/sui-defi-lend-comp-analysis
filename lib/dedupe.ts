@@ -9,19 +9,18 @@ export function dedupeKeyed<T>(
   keyOf: (row: T) => string | null,
   fingerprintOf: (row: T) => string,
 ): DedupeResult<T> {
-  const seen = new Map<string, string>();
+  const seen = new Map<string, T>();
   const out: T[] = [];
   for (const row of rows) {
     const key = keyOf(row);
     if (key === null || key === "") return { ok: false, reason: "missing key" };
-    const fingerprint = fingerprintOf(row);
     const previous = seen.get(key);
     if (previous === undefined) {
-      seen.set(key, fingerprint);
+      seen.set(key, row);
       out.push(row);
       continue;
     }
-    if (previous !== fingerprint) return { ok: false, reason: `conflicting duplicate ${key}` };
+    if (fingerprintOf(previous) !== fingerprintOf(row)) return { ok: false, reason: `conflicting duplicate ${key}` };
   }
   return { ok: true, rows: out };
 }
