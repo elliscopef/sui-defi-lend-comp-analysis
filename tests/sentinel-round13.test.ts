@@ -1,5 +1,6 @@
 import { realShapedBundle } from "./fixture-cache";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSeededCase } from "./sweep-isolation";
 
 const h = vi.hoisted(() => ({
   snapshot: null as unknown,
@@ -24,7 +25,7 @@ import {
 import { baselineMayBeSaved, getDashboard, resetDashboardMemory } from "../lib/dashboard-store";
 import { resetLocalDbForTests, sql } from "../lib/db";
 import type { FetchBundle } from "../lib/fetch-bundle";
-import { loadSourceLastGood, resetLastGoodMemory } from "../lib/last-good-store";
+import { forgetLastGoodKey, loadSourceLastGood, resetLastGoodMemory } from "../lib/last-good-store";
 import { emptyUserIndexSnapshot } from "../lib/user-index/scan";
 import type { DashboardPayload } from "../lib/types";
 
@@ -58,6 +59,7 @@ function positiveMacro(bundle: FetchBundle): FetchBundle {
   }
   bundle.wormhole7d = ok({ txs: [{ destinations: [{ chain: 21, volume: 40_000_000 }] }] });
   bundle.wormhole30d = ok({ txs: [{ destinations: [{ chain: 21, volume: 80_000_000 }] }] });
+  if (bundle.stablecoins.ok) delete bundle.stablecoins.inputHash;
   return bundle;
 }
 
@@ -521,33 +523,38 @@ const round13Chunks: Array<Array<Array<{ key: string; mode: string }>>> = [];
 }
 
 describe("SENTINEL round 13 sweep chunks", () => {
-  beforeEach(async () => {
+  beforeAll(async () => {
     h.snapshot = emptyUserIndexSnapshot();
-    resetLastGoodMemory();
     await resetLocalDbForTests();
+    resetLastGoodMemory();
     resetDashboardMemory();
+    h.fetchAllSources.mockResolvedValueOnce(positiveMacro(realBundle()));
+    await getDashboard({});
+  });
+
+  beforeEach(() => {
+    h.snapshot = emptyUserIndexSnapshot();
     h.fetchAllSources.mockReset();
-    await sql("delete from source_last_good");
   });
 
   it.each(round13Chunks.map((chunk, index) => ({ index, chunk })))("invalid-value chunk $index saves no baseline", async ({ chunk }) => {
+    await resetLocalDbForTests();
+    resetLastGoodMemory();
+    resetDashboardMemory();
+    h.fetchAllSources.mockResolvedValueOnce(positiveMacro(realBundle()));
+    await getDashboard({});
     for (const failed of chunk) {
-      await coldReset();
-      const needsRestore = failed.some((item) => item.mode === "stale" || item.mode === "restored");
-      if (needsRestore) {
-        h.fetchAllSources.mockResolvedValueOnce(positiveMacro(realBundle()));
-        await getDashboard({});
+      await withSeededCase(async () => {
         await sql("delete from source_last_good where source_key = 'decisionSafety'");
-        resetDashboardMemory();
-        resetLastGoodMemory();
-      }
-      const bundle = positiveMacro(realBundle());
-      for (const item of failed) applyMode(bundle, item.key, item.mode);
-      h.fetchAllSources.mockResolvedValueOnce(bundle);
-      const payload = (await getDashboard({})).payload;
-      expect(["aggressive", "selective_offense"]).not.toContain(payload.decision_engine.posture);
-      const saved = savedScore(await loadSourceLastGood("decisionSafety"));
-      expect(saved).toBeNull();
+        forgetLastGoodKey("decisionSafety");
+        const bundle = positiveMacro(realBundle());
+        for (const item of failed) applyMode(bundle, item.key, item.mode);
+        h.fetchAllSources.mockResolvedValueOnce(bundle);
+        const payload = (await getDashboard({})).payload;
+        expect(["aggressive", "selective_offense"]).not.toContain(payload.decision_engine.posture);
+        const saved = savedScore(await loadSourceLastGood("decisionSafety"));
+        expect(saved).toBeNull();
+      });
     }
   });
 });

@@ -7,6 +7,39 @@ const cache = globalThis as unknown as { dbPool?: pg.Pool; dbWorker?: Worker; db
 
 let txQuery: ((text: string, params: unknown[]) => Promise<unknown[]>) | null = null;
 
+export function sqlTransactionOpen(): boolean {
+  return txQuery !== null;
+}
+
+export async function beginTestTransaction(): Promise<void> {
+  if (process.env.VITEST !== "true") throw new Error("test transaction is test-only");
+  if (txQuery) throw new Error("test transaction already open");
+  if ((process.env.DATABASE_URL?.trim() ?? "") !== "") {
+    cache.dbPool ??= new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 5 });
+    const client = await cache.dbPool.connect();
+    await client.query("begin");
+    txQuery = async (text, params) => (await client.query(text, params)).rows;
+    cache.dbPool = cache.dbPool;
+    (cache as { dbTxClient?: pg.PoolClient }).dbTxClient = client;
+    return;
+  }
+  await localQuery("begin", [], "exec");
+  txQuery = (text, params) => localQuery(text, params);
+}
+
+export async function rollbackTestTransaction(): Promise<void> {
+  if (!txQuery) return;
+  const client = (cache as { dbTxClient?: pg.PoolClient }).dbTxClient;
+  if (client) {
+    await client.query("rollback");
+    client.release();
+    (cache as { dbTxClient?: pg.PoolClient }).dbTxClient = undefined;
+  } else {
+    await localQuery("rollback", [], "exec");
+  }
+  txQuery = null;
+}
+
 export async function sql<T = Record<string, unknown>>(
   text: string,
   params: unknown[] = [],

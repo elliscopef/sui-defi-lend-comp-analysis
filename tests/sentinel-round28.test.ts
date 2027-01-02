@@ -105,6 +105,7 @@ describe("SENTINEL round 28 cache after a failed write", () => {
           index === 0 ? { ...row, totalCirculatingUSD: { peggedUSD: 99 } } : row,
         ),
       };
+      delete changed.stablecoins.inputHash;
     }
     h.fetchAllSources.mockResolvedValue(changed);
     const failed = (await getDashboard({ refresh: true })).payload;
@@ -151,6 +152,7 @@ describe("SENTINEL round 28 cache after a failed write", () => {
           index === 0 ? { ...row, totalCirculatingUSD: { peggedUSD: 55 } } : row,
         ),
       };
+      delete changed.stablecoins.inputHash;
     }
     h.fetchAllSources.mockImplementation(
       () => new Promise((resolve) => setTimeout(() => resolve(changed), 40)),
@@ -197,7 +199,9 @@ describe("SENTINEL round 28 cache after a failed write", () => {
       "select payload from source_last_good where source_key = 'stablecoins'",
     );
     const stored = storedRows.map((row) => ({
-      payload: JSON.parse(row.payload) as Array<{ totalCirculatingUSD?: { peggedUSD?: number } }>,
+      payload: (typeof row.payload === "string" ? JSON.parse(row.payload) : row.payload) as Array<{
+        totalCirculatingUSD?: { peggedUSD?: number };
+      }>,
     }));
     expect(stored[0]?.payload[0]?.totalCirculatingUSD?.peggedUSD).not.toBe(55);
     if (originalAgain.overallStatus === "ok") {

@@ -1,10 +1,16 @@
+import { createHash } from "node:crypto";
 import { fetchWithReplay, replayEnabled, replayParsed } from "./http-replay";
+
+export function hashInputBytes(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
 
 export interface FetchOk<T> {
   ok: true;
   data: T;
   latencyMs: number;
   status: number;
+  inputHash?: string;
   droppedCount?: number;
   droppedRequired?: string[];
   filteredCount?: number;
@@ -48,7 +54,7 @@ export async function fetchJson<T>(
           status: recorded.status,
         };
       }
-      return { ok: true, data, latencyMs, status: recorded.status };
+      return { ok: true, data, latencyMs, status: recorded.status, inputHash: recorded.inputHash };
     }
     const res = await fetchWithReplay(url, {
       ...init,
@@ -65,7 +71,8 @@ export async function fetchJson<T>(
         status: res.status,
       };
     }
-    const data = (await res.json()) as T & { errors?: Array<{ message?: string }> };
+    const raw = await res.text();
+    const data = JSON.parse(raw) as T & { errors?: Array<{ message?: string }> };
     if (data && typeof data === "object" && Array.isArray(data.errors) && data.errors.length) {
       return {
         ok: false,
@@ -74,7 +81,7 @@ export async function fetchJson<T>(
         status: res.status,
       };
     }
-    return { ok: true, data, latencyMs, status: res.status };
+    return { ok: true, data, latencyMs, status: res.status, inputHash: hashInputBytes(raw) };
   } catch (err) {
     const latencyMs = Date.now() - started;
     const message = err instanceof Error ? err.message : String(err);

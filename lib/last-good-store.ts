@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { localBatch, sql, withSqlTransaction } from "./db";
+import { localBatch, sql, sqlTransactionOpen, withSqlTransaction } from "./db";
 import type { FetchResult } from "./http";
 import { currentSourceMode, onSourceModeChange, syncSourceMode, type SourceMode } from "./source-mode";
 
@@ -14,6 +14,7 @@ interface PendingWrite {
   fetchedAt: string;
   serialized: string;
   fingerprint: string;
+  inputHash: string | null;
   sourceMode: SourceMode;
   snapshotted: boolean;
 }
@@ -52,6 +53,7 @@ function fingerprintSerialized(serialized: string, snapshot: unknown): string {
 
 const memory = new Map<string, LastGoodRecord>();
 const committedFingerprints = new Map<string, string>();
+const committedInputHashes = new Map<string, string>();
 const absentKeys = new Set<string>();
 let preloaded = false;
 let refreshBuffer: Map<string, PendingWrite> | null = null;
@@ -67,9 +69,43 @@ onSourceModeChange(() => {
 export function resetLastGoodMemory(): void {
   memory.clear();
   committedFingerprints.clear();
+  committedInputHashes.clear();
   absentKeys.clear();
   preloaded = false;
   refreshBuffer = null;
+}
+
+export function forgetLastGoodKey(key: string): void {
+  memory.delete(key);
+  committedFingerprints.delete(key);
+  committedInputHashes.delete(key);
+  absentKeys.add(key);
+}
+
+export function snapshotLastGoodMemory(): {
+  memory: Array<[string, LastGoodRecord]>;
+  fingerprints: Array<[string, string]>;
+  inputHashes: Array<[string, string]>;
+  preloaded: boolean;
+} {
+  return {
+    memory: [...memory.entries()].map(([key, record]) => [key, { ...record }]),
+    fingerprints: [...committedFingerprints.entries()],
+    inputHashes: [...committedInputHashes.entries()],
+    preloaded,
+  };
+}
+
+export function restoreLastGoodMemory(snapshot: ReturnType<typeof snapshotLastGoodMemory>): void {
+  memory.clear();
+  committedFingerprints.clear();
+  committedInputHashes.clear();
+  absentKeys.clear();
+  refreshBuffer = null;
+  for (const [key, record] of snapshot.memory) memory.set(key, { ...record });
+  for (const [key, fingerprint] of snapshot.fingerprints) committedFingerprints.set(key, fingerprint);
+  for (const [key, hash] of snapshot.inputHashes) committedInputHashes.set(key, hash);
+  preloaded = snapshot.preloaded;
 }
 
 export function failNextLastGoodCommitForTests(mode: "before" | "mid" | "commit" | "freshness" = "before"): void {
@@ -89,6 +125,7 @@ export function abortRefreshWrites(): void {
 function rememberCommitted(key: string, row: PendingWrite): void {
   memory.set(key, { data: snapshotPending(row), fetchedAt: row.fetchedAt, sourceMode: row.sourceMode });
   committedFingerprints.set(key, row.fingerprint);
+  if (row.inputHash) committedInputHashes.set(key, row.inputHash);
   absentKeys.delete(key);
 }
 
@@ -97,6 +134,7 @@ type LastGoodRow = {
   payload: unknown;
   content_fetched_at: string | Date;
   content_fingerprint: string | null;
+  input_hash: string | null;
   fresh_fetched_at: string | Date | null;
   fresh_fingerprint: string | null;
 };
@@ -113,6 +151,7 @@ function rememberLoaded(key: string, row: LastGoodRow): LastGoodRecord {
   };
   memory.set(key, record);
   committedFingerprints.set(key, fingerprint);
+  if (row.input_hash) committedInputHashes.set(key, row.input_hash);
   absentKeys.delete(key);
   return record;
 }
@@ -124,8 +163,10 @@ export async function preloadLastGood(): Promise<void> {
     rows = await sql<LastGoodRow & { source_key: string }>(
     `select p.source_key,
             p.payload,
+            p.payload_text,
             p.fetched_at as content_fetched_at,
             p.content_fingerprint,
+            p.input_hash,
             f.fetched_at as fresh_fetched_at,
             f.content_fingerprint as fresh_fingerprint
        from source_last_good p
@@ -159,18 +200,20 @@ function freshnessStatement(rows: Array<[string, PendingWrite]>): { kind: "query
 function changedStatement(rows: Array<[string, PendingWrite]>): { kind: "query"; text: string; params: unknown[] } {
   const params: unknown[] = [];
   const values = rows.map(([key, row], index) => {
-    params.push(key, row.serialized, row.fetchedAt, row.fingerprint);
-    const base = index * 4;
-    return `($${base + 1}, $${base + 2}, $${base + 3}::timestamptz, now(), $${base + 4})`;
+    params.push(key, row.serialized, row.fetchedAt, row.fingerprint, row.inputHash);
+    const base = index * 5;
+    return `($${base + 1}, $${base + 2}::jsonb, $${base + 2}, $${base + 3}::timestamptz, now(), $${base + 4}, $${base + 5})`;
   });
   return {
     kind: "query",
-    text: `insert into source_last_good (source_key, payload, fetched_at, updated_at, content_fingerprint)
+    text: `insert into source_last_good (source_key, payload, payload_text, fetched_at, updated_at, content_fingerprint, input_hash)
      values ${values.join(",")}
      on conflict (source_key) do update
        set payload = excluded.payload,
+           payload_text = excluded.payload_text,
            fetched_at = excluded.fetched_at,
            content_fingerprint = excluded.content_fingerprint,
+           input_hash = excluded.input_hash,
            updated_at = now()`,
     params,
   };
@@ -200,7 +243,7 @@ export async function commitRefreshWrites(): Promise<void> {
   if (mode === "before") throw new Error("injected last-good commit failure");
   const changed = [...buffer.entries()].filter(([key, row]) => committedFingerprints.get(key) !== row.fingerprint);
   const unchanged = [...buffer.entries()].filter(([key, row]) => committedFingerprints.get(key) === row.fingerprint);
-  const embedded = (process.env.DATABASE_URL?.trim() ?? "") === "";
+  const embedded = (process.env.DATABASE_URL?.trim() ?? "") === "" && !sqlTransactionOpen();
   if (!mode && embedded) {
     const steps: Array<{ kind: "query" | "exec"; text: string; params?: unknown[] }> = [{ kind: "exec", text: "begin" }];
     if (changed.length > 0) steps.push(changedStatement(changed));
@@ -225,15 +268,39 @@ export async function commitRefreshWrites(): Promise<void> {
   for (const [key, row] of buffer.entries()) rememberCommitted(key, row);
 }
 
-export async function saveSourceLastGood(key: string, data: unknown, fetchedAt: string): Promise<void> {
+export async function saveSourceLastGood(key: string, data: unknown, fetchedAt: string, inputHash?: string): Promise<void> {
   const mode = syncSourceMode();
   if (mode === "replay") {
     memory.set(key, { data, fetchedAt, sourceMode: mode });
     return;
   }
+  if (inputHash && committedInputHashes.get(key) === inputHash && committedFingerprints.has(key)) {
+    const fingerprint = committedFingerprints.get(key)!;
+    const pending: PendingWrite = {
+      data,
+      fetchedAt,
+      serialized: "",
+      fingerprint,
+      inputHash,
+      sourceMode: mode,
+      snapshotted: true,
+    };
+    if (refreshBuffer) {
+      refreshBuffer.set(key, pending);
+      return;
+    }
+  }
   const serialized = JSON.stringify(data);
   const fingerprint = fingerprintSerialized(serialized, data);
-  const pending: PendingWrite = { data, fetchedAt, serialized, fingerprint, sourceMode: mode, snapshotted: false };
+  const pending: PendingWrite = {
+    data,
+    fetchedAt,
+    serialized,
+    fingerprint,
+    inputHash: inputHash ?? null,
+    sourceMode: mode,
+    snapshotted: false,
+  };
   if (refreshBuffer) {
     refreshBuffer.set(key, pending);
     return;
@@ -273,8 +340,10 @@ export async function loadSourceLastGood(key: string): Promise<LastGoodRecord | 
   if (preloaded || absentKeys.has(key)) return null;
   const rows = await sql<LastGoodRow>(
     `select p.payload,
+            p.payload_text,
             p.fetched_at as content_fetched_at,
             p.content_fingerprint,
+            p.input_hash,
             f.fetched_at as fresh_fetched_at,
             f.content_fingerprint as fresh_fingerprint
        from source_last_good p
@@ -300,7 +369,7 @@ export async function persistSuccessfulSources(
       const prices = result.data as Record<string, number> | null;
       if (!prices || typeof prices !== "object" || Object.keys(prices).length === 0) continue;
     }
-    await saveSourceLastGood(key, result.data, fetchedAt);
+    await saveSourceLastGood(key, result.data, fetchedAt, result.inputHash);
   }
 }
 

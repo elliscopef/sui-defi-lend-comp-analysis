@@ -85,14 +85,19 @@ function recordedText(hit: RecordedCall): string {
   return payload;
 }
 
-export async function replayParsed(input: RequestInfo | URL, init?: RequestInit): Promise<{ status: number; data: unknown }> {
+export async function replayParsed(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<{ status: number; data: unknown; inputHash: string }> {
   const hit = recordedHit(input, init);
+  const raw = recordedText(hit);
   let data = parsedResponses.get(hit);
   if (data === undefined) {
-    data = JSON.parse(recordedText(hit)) as unknown;
+    data = JSON.parse(raw) as unknown;
     parsedResponses.set(hit, data);
   }
-  return { status: hit.status, data };
+  const { createHash } = await import("node:crypto");
+  return { status: hit.status, data, inputHash: createHash("sha256").update(raw).digest("hex") };
 }
 
 export async function replayFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {

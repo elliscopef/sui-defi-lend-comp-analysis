@@ -25,7 +25,7 @@ beforeEach(async () => {
 
 async function snapshotRows() {
   return sql<{ source_key: string; xmin: string; bytes: number }>(
-    "select source_key, xmin::text as xmin, length(payload) as bytes from source_last_good order by source_key",
+    "select source_key, xmin::text as xmin, length(payload::text) as bytes from source_last_good order by source_key",
   );
 }
 
@@ -49,6 +49,7 @@ it("measures bytes rewritten across unchanged, one-source, and full refreshes", 
         index === 0 ? { ...row, totalCirculatingUSD: { peggedUSD: 123456 } } : row,
       ),
     };
+    delete changed.stablecoins.inputHash;
   }
   h.fetchAllSources.mockResolvedValue(changed);
   resetRefreshCooldownForTests();

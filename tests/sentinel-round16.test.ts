@@ -1,5 +1,6 @@
 import { realShapedBundle } from "./fixture-cache";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSeededCase } from "./sweep-isolation";
 
 const h = vi.hoisted(() => ({
   snapshot: null as unknown,
@@ -21,7 +22,7 @@ import { getDashboard, resetDashboardMemory } from "../lib/dashboard-store";
 import { resetLocalDbForTests, sql } from "../lib/db";
 import { DECISION_SOURCE_REGISTRY } from "../lib/decision-sources";
 import type { FetchBundle } from "../lib/fetch-bundle";
-import { loadSourceLastGood, resetLastGoodMemory, saveSourceLastGood } from "../lib/last-good-store";
+import { forgetLastGoodKey, loadSourceLastGood, resetLastGoodMemory, saveSourceLastGood } from "../lib/last-good-store";
 import { priceForCoin } from "../lib/user-index/symbols";
 import { emptyUserIndexSnapshot } from "../lib/user-index/scan";
 
@@ -55,6 +56,7 @@ function positiveMacro(bundle: FetchBundle): FetchBundle {
   }
   bundle.wormhole7d = ok({ txs: [{ chain: 1, volume: 1, destinations: [{ chain: 21, volume: 40_000_000 }] }] });
   bundle.wormhole30d = ok({ txs: [{ chain: 1, volume: 1, destinations: [{ chain: 21, volume: 80_000_000 }] }] });
+  if (bundle.stablecoins.ok) delete bundle.stablecoins.inputHash;
   return bundle;
 }
 
@@ -247,7 +249,7 @@ function round16Chunks(): Array<Array<{ key: string; mode: string }>> {
 }
 
 async function runRound16Case(item: { key: string; mode: string }): Promise<void> {
-  await coldReset();
+  resetDashboardMemory();
   const bundle = positiveMacro(realBundle());
   const targets = item.key.split("+");
   for (const key of targets) {
@@ -279,13 +281,18 @@ async function runRound16Case(item: { key: string; mode: string }): Promise<void
 }
 
 describe("SENTINEL round 16 sweep chunks", () => {
-  beforeEach(async () => {
+  beforeAll(async () => {
     h.snapshot = emptyUserIndexSnapshot();
-    resetLastGoodMemory();
     await resetLocalDbForTests();
+    resetLastGoodMemory();
     resetDashboardMemory();
+    h.fetchAllSources.mockResolvedValueOnce(positiveMacro(realBundle()));
+    await getDashboard({});
+  });
+
+  beforeEach(() => {
+    h.snapshot = emptyUserIndexSnapshot();
     h.fetchAllSources.mockReset();
-    await sql("delete from source_last_good");
   });
 
   it("keeps the generated sweep at the full case count", () => {
@@ -293,8 +300,17 @@ describe("SENTINEL round 16 sweep chunks", () => {
   });
 
   it.each(round16Chunks().map((chunk, index) => ({ index, chunk })))("sweep chunk $index stays non-offensive and unsaved", async ({ chunk }) => {
+    await resetLocalDbForTests();
+    resetLastGoodMemory();
+    resetDashboardMemory();
+    h.fetchAllSources.mockResolvedValueOnce(positiveMacro(realBundle()));
+    await getDashboard({});
     for (const item of chunk) {
-      await runRound16Case(item);
+      await withSeededCase(async () => {
+        await sql("delete from source_last_good where source_key = 'decisionSafety'");
+        forgetLastGoodKey("decisionSafety");
+        await runRound16Case(item);
+      });
     }
   });
 });

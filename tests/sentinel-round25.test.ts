@@ -128,6 +128,7 @@ describe("SENTINEL round 25 metadata and persistence", () => {
           index === 0 ? { ...row, totalCirculatingUSD: { peggedUSD: 123 } } : row,
         ),
       };
+      delete changed.stablecoins.inputHash;
     }
     h.fetchAllSources.mockResolvedValue(changed);
     failNextLastGoodCommitForTests();
@@ -137,14 +138,21 @@ describe("SENTINEL round 25 metadata and persistence", () => {
     const stale = await sql<{ payload: string }>(
       "select payload from source_last_good where source_key = 'stablecoins'",
     );
-    expect(JSON.parse(stale[0]?.payload ?? "[]")[0]?.totalCirculatingUSD?.peggedUSD).not.toBe(123);
+    const stalePayload = (typeof stale[0]?.payload === "string" ? JSON.parse(stale[0].payload) : stale[0]?.payload) as Array<{
+      totalCirculatingUSD?: { peggedUSD?: number };
+    }>;
+    expect(stalePayload[0]?.totalCirculatingUSD?.peggedUSD).not.toBe(123);
 
     resetDashboardMemory();
     const retried = (await getDashboard({ refresh: true })).payload;
     const writtenRows = await sql<{ payload: string }>(
       "select payload from source_last_good where source_key = 'stablecoins'",
     );
-    const written = writtenRows.map((row) => ({ payload: JSON.parse(row.payload) as Array<{ totalCirculatingUSD?: { peggedUSD?: number } }> }));
+    const written = writtenRows.map((row) => ({
+      payload: (typeof row.payload === "string" ? JSON.parse(row.payload) : row.payload) as Array<{
+        totalCirculatingUSD?: { peggedUSD?: number };
+      }>,
+    }));
     expect(written[0]?.payload[0]?.totalCirculatingUSD?.peggedUSD).toBe(123);
     expect(retried.meta.last_good_store?.status).toBe("live");
 
@@ -202,6 +210,7 @@ describe("SENTINEL round 25 metadata and persistence", () => {
           index === 0 ? { ...row, totalCirculatingUSD: { peggedUSD: 77 } } : row,
         ),
       };
+      delete changed.stablecoins.inputHash;
     }
     h.fetchAllSources.mockResolvedValue(changed);
     resetDashboardMemory();
@@ -243,6 +252,7 @@ describe("SENTINEL round 25 metadata and persistence", () => {
           index === 0 ? { ...row, totalCirculatingUSD: { peggedUSD: 321 } } : row,
         ),
       };
+      delete changed.stablecoins.inputHash;
     }
     h.fetchAllSources.mockResolvedValue(changed);
     failNextLastGoodCommitForTests("commit");
@@ -277,6 +287,7 @@ describe("SENTINEL round 25 metadata and persistence", () => {
     const rows = await sql<{ payload: string }>(
       "select payload from source_last_good where source_key = 'mutation-probe'",
     );
-    expect((JSON.parse(rows[0]?.payload ?? "{}") as { total: number }).total).toBe(2);
+    const probe = (typeof rows[0]?.payload === "string" ? JSON.parse(rows[0].payload) : rows[0]?.payload) as { total: number };
+    expect(probe.total).toBe(2);
   });
 });
