@@ -517,7 +517,7 @@ function round13Cases(): Array<Array<{ key: string; mode: string }>> {
 const round13Chunks: Array<Array<Array<{ key: string; mode: string }>>> = [];
 {
   const cases = round13Cases();
-  for (let i = 0; i < cases.length; i += 30) round13Chunks.push(cases.slice(i, i + 30));
+  for (let i = 0; i < cases.length; i += 6) round13Chunks.push(cases.slice(i, i + 6));
 }
 
 describe("SENTINEL round 13 sweep chunks", () => {
