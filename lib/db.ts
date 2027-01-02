@@ -142,8 +142,10 @@ export async function closeLocalDbForTests(): Promise<void> {
 export async function resetLocalDbForTests(): Promise<void> {
   if ((process.env.DATABASE_URL?.trim() ?? "") !== "") {
     await sql("delete from source_last_good");
+    await sql("delete from source_freshness");
     return;
   }
   txQuery = null;
   await localQuery("truncate table source_last_good", [], "exec");
+  await localQuery("truncate table source_freshness", [], "exec");
 }

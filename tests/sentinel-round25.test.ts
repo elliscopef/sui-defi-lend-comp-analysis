@@ -193,6 +193,16 @@ describe("SENTINEL round 25 metadata and persistence", () => {
       for each row execute function fail_deferred_commit()
     `);
 
+    const changed = realShapedBundle();
+    if (changed.stablecoins.ok) {
+      changed.stablecoins = {
+        ...changed.stablecoins,
+        data: changed.stablecoins.data.map((row, index) =>
+          index === 0 ? { ...row, totalCirculatingUSD: { peggedUSD: 77 } } : row,
+        ),
+      };
+    }
+    h.fetchAllSources.mockResolvedValue(changed);
     resetDashboardMemory();
     const failed = (await getDashboard({ refresh: true })).payload;
     expect(failed.overallStatus).not.toBe("ok");
@@ -206,6 +216,7 @@ describe("SENTINEL round 25 metadata and persistence", () => {
     expect(readable[0]?.n).toBe(before[0]?.n);
 
     await sql("drop trigger fail_deferred_commit on source_last_good");
+    h.fetchAllSources.mockResolvedValue(realShapedBundle());
     resetDashboardMemory();
     const retried = (await getDashboard({ refresh: true })).payload;
     expect(retried.meta.last_good_store?.status).toBe("live");

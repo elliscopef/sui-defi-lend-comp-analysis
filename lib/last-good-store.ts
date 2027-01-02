@@ -25,19 +25,8 @@ const VOLATILE_KEYS = new Set([
   "updated_at",
 ]);
 
-function stripVolatile(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stripVolatile);
-  if (!value || typeof value !== "object") return value;
-  const out: Record<string, unknown> = {};
-  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-    if (VOLATILE_KEYS.has(key)) continue;
-    out[key] = stripVolatile(child);
-  }
-  return out;
-}
-
 export function contentFingerprint(data: unknown): string {
-  return JSON.stringify(stripVolatile(data));
+  return JSON.stringify(data, (key, value) => (VOLATILE_KEYS.has(key) ? undefined : value));
 }
 
 const memory = new Map<string, LastGoodRecord>();
@@ -122,18 +111,17 @@ function rememberCommitted(key: string, row: PendingWrite): void {
 
 async function commitFreshness(rows: Array<[string, PendingWrite]>): Promise<void> {
   if (rows.length === 0) return;
-  await withSqlTransaction(async () => {
-    for (const [key, row] of rows) {
-      await sql(
-        `update source_last_good
-            set fetched_at = $2::timestamptz,
-                content_fingerprint = $3,
-                updated_at = now()
-          where source_key = $1`,
-        [key, row.fetchedAt, row.fingerprint],
-      );
-    }
+  const params: unknown[] = [];
+  const values = rows.map(([key, row], index) => {
+    params.push(key, row.fetchedAt);
+    return `($${index * 2 + 1}, $${index * 2 + 2}::timestamptz)`;
   });
+  await sql(
+    `insert into source_freshness (source_key, fetched_at)
+     values ${values.join(",")}
+     on conflict (source_key) do update set fetched_at = excluded.fetched_at`,
+    params,
+  );
 }
 
 export async function commitRefreshWrites(): Promise<void> {
@@ -188,7 +176,12 @@ export async function loadSourceLastGood(key: string): Promise<LastGoodRecord | 
   }
   if (mode === "replay") return null;
   const rows = await sql<{ payload: unknown; fetched_at: string | Date; content_fingerprint: string | null }>(
-    "select payload, fetched_at, content_fingerprint from source_last_good where source_key = $1",
+    `select p.payload,
+            coalesce(f.fetched_at, p.fetched_at) as fetched_at,
+            p.content_fingerprint
+       from source_last_good p
+       left join source_freshness f on f.source_key = p.source_key
+      where p.source_key = $1`,
     [key],
   );
   const row = rows[0];

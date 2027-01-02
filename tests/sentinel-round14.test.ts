@@ -473,7 +473,7 @@ function round14Cases(): Array<Array<{ key: string; mode: string }>> {
 const round14Chunks: Array<Array<Array<{ key: string; mode: string }>>> = [];
 {
   const cases = round14Cases();
-  for (let i = 0; i < cases.length; i += 40) round14Chunks.push(cases.slice(i, i + 40));
+  for (let i = 0; i < cases.length; i += 20) round14Chunks.push(cases.slice(i, i + 20));
 }
 
 describe("SENTINEL round 14 sweep chunks", () => {

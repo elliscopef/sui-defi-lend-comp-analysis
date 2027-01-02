@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import type { FetchBundle } from "../lib/fetch-bundle";
 
 const raw = readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8");
+let realParsed: FetchBundle | null = null;
 let liveRaw: string | null = null;
 let liveParsed: FetchBundle | null = null;
 
@@ -12,7 +13,8 @@ function liveFixture(): FetchBundle {
 }
 
 export function realShapedBundle(): FetchBundle {
-  return JSON.parse(raw) as FetchBundle;
+  realParsed ??= JSON.parse(raw) as FetchBundle;
+  return structuredClone(realParsed);
 }
 
 export function liveShapedBundle(): FetchBundle {

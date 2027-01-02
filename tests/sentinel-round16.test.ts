@@ -242,7 +242,7 @@ function round16Cases(): Array<{ key: string; mode: string }> {
 function round16Chunks(): Array<Array<{ key: string; mode: string }>> {
   const cases = round16Cases();
   const chunks: Array<Array<{ key: string; mode: string }>> = [];
-  for (let i = 0; i < cases.length; i += 40) chunks.push(cases.slice(i, i + 40));
+  for (let i = 0; i < cases.length; i += 20) chunks.push(cases.slice(i, i + 20));
   return chunks;
 }
 

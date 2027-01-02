@@ -142,7 +142,7 @@ describe("SENTINEL round 11 source registry", () => {
     for (let j = i + 1; j < sweepKeys.length; j++) sweepCases.push([sweepKeys[i], sweepKeys[j]]);
   }
   const sweepChunks: string[][][] = [];
-  for (let i = 0; i < sweepCases.length; i += 40) sweepChunks.push(sweepCases.slice(i, i + 40));
+  for (let i = 0; i < sweepCases.length; i += 20) sweepChunks.push(sweepCases.slice(i, i + 20));
 
   it.each(sweepChunks.map((chunk, index) => ({ index, chunk })))("no-baseline sweep chunk $index has no offensive outcome", async ({ chunk }) => {
     for (const failed of chunk) {

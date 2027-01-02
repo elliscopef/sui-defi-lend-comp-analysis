@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const h = vi.hoisted(() => ({
+  fetchAllSources: vi.fn(),
+}));
+
 vi.mock("../lib/user-index/store", async () => {
   const { emptyUserIndexSnapshot } = await import("../lib/user-index/scan");
   return {
@@ -8,11 +12,15 @@ vi.mock("../lib/user-index/store", async () => {
   };
 });
 
+vi.mock("../lib/fetch-bundle", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/fetch-bundle")>()),
+  fetchAllSources: h.fetchAllSources,
+}));
+
 import { buildDashboardPayload } from "../lib/build-payload";
 import { getDashboard, resetDashboardMemory } from "../lib/dashboard-store";
 import { resetLocalDbForTests, sql } from "../lib/db";
 import { DECISION_SOURCE_REGISTRY, sourceIsIncomplete } from "../lib/decision-sources";
-import { fetchAllSources } from "../lib/fetch-bundle";
 import { loadSourceLastGood, resetLastGoodMemory } from "../lib/last-good-store";
 
 const RECORDED_SCORE = 62.4;
@@ -31,7 +39,9 @@ afterEach(() => {
 
 describe("SENTINEL round 18 HTTP replay", () => {
   it("replays recorded upstream HTTP through the real adapters and saves the recorded score", async () => {
-    const bundle = await fetchAllSources();
+    const actual = await vi.importActual<typeof import("../lib/fetch-bundle")>("../lib/fetch-bundle");
+    const bundle = await actual.fetchAllSources();
+    h.fetchAllSources.mockResolvedValue(bundle);
     const failed = DECISION_SOURCE_REGISTRY.filter((key) => {
       const result = key.startsWith("protocol:")
         ? bundle.protocols[key.slice("protocol:".length)]

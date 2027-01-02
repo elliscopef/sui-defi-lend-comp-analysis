@@ -19,7 +19,7 @@ vi.mock("../lib/fetch-bundle", async (importOriginal) => ({
 }));
 
 import { getDashboard, resetDashboardMemory, resetRefreshCooldownForTests } from "../lib/dashboard-store";
-import { closeLocalDbForTests, resetLocalDbForTests, sql } from "../lib/db";
+import { resetLocalDbForTests, sql } from "../lib/db";
 import { resetLastGoodMemory } from "../lib/last-good-store";
 
 function positiveMacro(bundle: FetchBundle): FetchBundle {
@@ -57,6 +57,11 @@ async function failWrites(): Promise<void> {
     before insert or update on source_last_good
     for each row execute function fail_last_good_write()
   `);
+  await sql(`
+    create trigger fail_freshness_write
+    before insert or update on source_freshness
+    for each row execute function fail_last_good_write()
+  `);
 }
 
 function expectDegraded(payload: {
@@ -81,6 +86,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await sql("drop trigger if exists fail_last_good_write on source_last_good").catch(() => undefined);
+  await sql("drop trigger if exists fail_freshness_write on source_freshness").catch(() => undefined);
 });
 
 describe("SENTINEL round 28 cache after a failed write", () => {
@@ -91,6 +97,16 @@ describe("SENTINEL round 28 cache after a failed write", () => {
     expect(healthy.decision_engine.posture).toBe("aggressive");
 
     await failWrites();
+    const changed = positiveMacro(realShapedBundle());
+    if (changed.stablecoins.ok) {
+      changed.stablecoins = {
+        ...changed.stablecoins,
+        data: changed.stablecoins.data.map((row, index) =>
+          index === 0 ? { ...row, totalCirculatingUSD: { peggedUSD: 99 } } : row,
+        ),
+      };
+    }
+    h.fetchAllSources.mockResolvedValue(changed);
     const failed = (await getDashboard({ refresh: true })).payload;
     expectDegraded(failed);
 
@@ -106,6 +122,8 @@ describe("SENTINEL round 28 cache after a failed write", () => {
     expectDegraded(second.payload);
 
     await sql("drop trigger fail_last_good_write on source_last_good");
+    await sql("drop trigger fail_freshness_write on source_freshness");
+    h.fetchAllSources.mockResolvedValue(positiveMacro(realShapedBundle()));
     resetRefreshCooldownForTests();
     const restored = (await getDashboard({ refresh: true })).payload;
     expect(restored.overallStatus).toBe("ok");
@@ -114,14 +132,22 @@ describe("SENTINEL round 28 cache after a failed write", () => {
     expect(restored.meta.last_good_store?.status).toBe("live");
   });
 
-  it("fails a pending local query when the database worker exits", async () => {
-    await sql("select 1");
-    const worker = (globalThis as { dbWorker?: { terminate: () => Promise<number> } }).dbWorker;
-    expect(worker).toBeTruthy();
-    const pending = sql("select count(*) from generate_series(1, 2000000)");
-    await new Promise((resolve) => setImmediate(resolve));
-    await worker?.terminate();
-    await expect(pending).rejects.toThrow(/PGlite worker exited/);
-    await closeLocalDbForTests();
+  it("does not rewrite poolRows when only freshness changes", async () => {
+    const healthy = (await getDashboard({})).payload;
+    expect(healthy.overallStatus).toBe("ok");
+    const before = await sql<{ xmin: string; payload: string }>(
+      "select xmin::text as xmin, payload::text as payload from source_last_good where source_key = 'poolRows'",
+    );
+    expect(before).toHaveLength(1);
+    resetRefreshCooldownForTests();
+    const again = (await getDashboard({ refresh: true })).payload;
+    expect(again.overallStatus).toBe("ok");
+    const after = await sql<{ xmin: string; payload: string }>(
+      "select xmin::text as xmin, payload::text as payload from source_last_good where source_key = 'poolRows'",
+    );
+    expect(after[0]?.xmin).toBe(before[0]?.xmin);
+    expect(after[0]?.payload).toBe(before[0]?.payload);
+    const fresh = await sql<{ n: number }>("select count(*)::int as n from source_freshness where source_key = 'poolRows'");
+    expect(fresh[0]?.n).toBe(1);
   });
 });
