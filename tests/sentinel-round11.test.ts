@@ -1,4 +1,4 @@
-import { realShapedBundle } from "./fixture-cache";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -29,7 +29,7 @@ function fail(error: string) {
 }
 
 function realBundle(): FetchBundle {
-  return realShapedBundle();
+  return JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
 }
 
 /** Positive macro so an uncapped cold start can otherwise land offensive. */
@@ -133,19 +133,8 @@ describe("SENTINEL round 11 source registry", () => {
     for (let i = 0; i < keys.length; i++) {
       for (let j = i + 1; j < keys.length; j++) cases.push([keys[i], keys[j]]);
     }
-    expect(cases.length).toBeGreaterThan(0);
-  });
-
-  const sweepKeys = [...DECISION_SOURCE_REGISTRY];
-  const sweepCases: string[][] = sweepKeys.map((key) => [key]);
-  for (let i = 0; i < sweepKeys.length; i++) {
-    for (let j = i + 1; j < sweepKeys.length; j++) sweepCases.push([sweepKeys[i], sweepKeys[j]]);
-  }
-  const sweepChunks: string[][][] = [];
-  for (let i = 0; i < sweepCases.length; i += 40) sweepChunks.push(sweepCases.slice(i, i + 40));
-
-  it.each(sweepChunks.map((chunk, index) => ({ index, chunk })))("no-baseline sweep chunk $index has no offensive outcome", async ({ chunk }) => {
-    for (const failed of chunk) {
+    let offensive = 0;
+    for (const failed of cases) {
       resetLastGoodMemory();
       resetDashboardMemory();
       await sql("delete from source_last_good");
@@ -153,7 +142,11 @@ describe("SENTINEL round 11 source registry", () => {
       for (const key of failed) bundle = failSource(bundle, key);
       h.fetchAllSources.mockResolvedValueOnce(bundle);
       const payload: DashboardPayload = (await getDashboard({})).payload;
-      expect(["aggressive", "selective_offense"]).not.toContain(payload.decision_engine.posture);
+      if (payload.decision_engine.posture === "aggressive" || payload.decision_engine.posture === "selective_offense") {
+        offensive += 1;
+      }
     }
-  });
+    console.log("no-baseline sweep", { cases: cases.length, offensive });
+    expect(offensive).toBe(0);
+  }, 180_000);
 });

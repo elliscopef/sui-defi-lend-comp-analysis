@@ -6,7 +6,6 @@ export interface LastGoodRecord {
   data: unknown;
   fetchedAt: string;
   sourceMode: SourceMode;
-  serialized?: string;
 }
 
 const memory = new Map<string, LastGoodRecord>();
@@ -23,14 +22,8 @@ export function resetLastGoodMemory(): void {
 
 export async function saveSourceLastGood(key: string, data: unknown, fetchedAt: string): Promise<void> {
   const mode = syncSourceMode();
-  const previous = memory.get(key);
-  if (mode === "replay") {
-    memory.set(key, { data, fetchedAt, sourceMode: mode });
-    return;
-  }
-  const serialized = JSON.stringify(data);
-  memory.set(key, { data, fetchedAt, sourceMode: mode, serialized });
-  if (previous && previous.sourceMode === mode && previous.serialized === serialized) return;
+  memory.set(key, { data, fetchedAt, sourceMode: mode });
+  if (mode === "replay") return;
   await sql(
     `insert into source_last_good (source_key, payload, fetched_at, updated_at)
      values ($1, $2::jsonb, $3::timestamptz, now())
@@ -38,7 +31,7 @@ export async function saveSourceLastGood(key: string, data: unknown, fetchedAt: 
        set payload = excluded.payload,
            fetched_at = excluded.fetched_at,
            updated_at = now()`,
-    [key, serialized, fetchedAt],
+    [key, JSON.stringify(data), fetchedAt],
   );
 }
 
@@ -70,42 +63,14 @@ export async function persistSuccessfulSources(
   entries: Array<[string, FetchResult<unknown>]>,
   fetchedAt: string,
 ): Promise<void> {
-  const mode = syncSourceMode();
-  const keys: string[] = [];
-  const payloads: string[] = [];
   for (const [key, result] of entries) {
     if (!result.ok) continue;
     if (key === "coinPrices") {
       const prices = result.data as Record<string, number> | null;
       if (!prices || typeof prices !== "object" || Object.keys(prices).length === 0) continue;
     }
-    const previous = memory.get(key);
-    if (mode === "replay") {
-      memory.set(key, { data: result.data, fetchedAt, sourceMode: mode });
-      continue;
-    }
-    const serialized = JSON.stringify(result.data);
-    memory.set(key, { data: result.data, fetchedAt, sourceMode: mode, serialized });
-    if (previous && previous.sourceMode === mode && previous.serialized === serialized) continue;
-    keys.push(key);
-    payloads.push(serialized);
+    await saveSourceLastGood(key, result.data, fetchedAt);
   }
-  if (mode === "replay" || keys.length === 0) return;
-  const params: unknown[] = [];
-  const values = keys.map((key, index) => {
-    params.push(key, payloads[index], fetchedAt);
-    const base = index * 3;
-    return `($${base + 1}, $${base + 2}::jsonb, $${base + 3}::timestamptz, now())`;
-  });
-  await sql(
-    `insert into source_last_good (source_key, payload, fetched_at, updated_at)
-     values ${values.join(",")}
-     on conflict (source_key) do update
-       set payload = excluded.payload,
-           fetched_at = excluded.fetched_at,
-           updated_at = now()`,
-    params,
-  );
 }
 
 export async function restoreFailedSources<T extends Record<string, unknown>>(

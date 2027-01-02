@@ -1,4 +1,4 @@
-import { realShapedBundle } from "./fixture-cache";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -36,7 +36,7 @@ function ok<T>(data: T) {
 }
 
 function realBundle(): FetchBundle {
-  return realShapedBundle();
+  return JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
 }
 
 function positiveMacro(bundle: FetchBundle): FetchBundle {
@@ -487,7 +487,7 @@ describe("SENTINEL round 13 value validity", () => {
       expectClampedUnsaved(payload, saved);
     }
     console.log("round 13 classification", classification);
-  });
+  }, 60_000);
 
   it("a no-baseline sweep including invalid-value modes has no offensive outcome and never saves while degraded", async () => {
     const keys = [...DECISION_SOURCE_REGISTRY];
@@ -498,40 +498,10 @@ describe("SENTINEL round 13 value validity", () => {
     for (let i = 0; i < keys.length; i++) {
       for (let j = i + 1; j < keys.length; j++) cases.push([{ key: keys[i], mode: "503" }, { key: keys[j], mode: "503" }]);
     }
-    expect(cases.length).toBeGreaterThan(0);
-  });
-});
-
-function round13Cases(): Array<Array<{ key: string; mode: string }>> {
-  const keys = [...DECISION_SOURCE_REGISTRY];
-  const cases: Array<Array<{ key: string; mode: string }>> = [];
-  for (const key of keys) {
-    for (const mode of [...MODES, "stale", "restored", ...INVALID_VALUE_MODES]) cases.push([{ key, mode }]);
-  }
-  for (let i = 0; i < keys.length; i++) {
-    for (let j = i + 1; j < keys.length; j++) cases.push([{ key: keys[i], mode: "503" }, { key: keys[j], mode: "503" }]);
-  }
-  return cases;
-}
-
-const round13Chunks: Array<Array<Array<{ key: string; mode: string }>>> = [];
-{
-  const cases = round13Cases();
-  for (let i = 0; i < cases.length; i += 30) round13Chunks.push(cases.slice(i, i + 30));
-}
-
-describe("SENTINEL round 13 sweep chunks", () => {
-  beforeEach(async () => {
-    h.snapshot = emptyUserIndexSnapshot();
-    resetLastGoodMemory();
-    await resetLocalDbForTests();
-    resetDashboardMemory();
-    h.fetchAllSources.mockReset();
-    await sql("delete from source_last_good");
-  });
-
-  it.each(round13Chunks.map((chunk, index) => ({ index, chunk })))("invalid-value chunk $index saves no baseline", async ({ chunk }) => {
-    for (const failed of chunk) {
+    let offensive = 0;
+    let savedWhileDegraded = 0;
+    let savedBaselines = 0;
+    for (const failed of cases) {
       await coldReset();
       const needsRestore = failed.some((item) => item.mode === "stale" || item.mode === "restored");
       if (needsRestore) {
@@ -545,9 +515,24 @@ describe("SENTINEL round 13 sweep chunks", () => {
       for (const item of failed) applyMode(bundle, item.key, item.mode);
       h.fetchAllSources.mockResolvedValueOnce(bundle);
       const payload = (await getDashboard({})).payload;
-      expect(["aggressive", "selective_offense"]).not.toContain(payload.decision_engine.posture);
+      if (payload.decision_engine.posture === "aggressive" || payload.decision_engine.posture === "selective_offense") {
+        offensive += 1;
+      }
       const saved = savedScore(await loadSourceLastGood("decisionSafety"));
-      expect(saved).toBeNull();
+      if (saved != null) {
+        savedBaselines += 1;
+        const degraded =
+          payload.overallStatus !== "ok" ||
+          payload.decision_engine.confidence === "degraded" ||
+          payload.meta.served_from_last_good ||
+          payload.meta.sources.some((source) => source.key !== "last_good_store" && source.status !== "live");
+        if (degraded) savedWhileDegraded += 1;
+        assertSavedRunMeetsInvariant(payload);
+      }
     }
-  });
+    console.log("round 13 sweep", { cases: cases.length, offensive, savedBaselines, savedWhileDegraded });
+    expect(offensive).toBe(0);
+    expect(savedBaselines).toBe(0);
+    expect(savedWhileDegraded).toBe(0);
+  }, 240_000);
 });

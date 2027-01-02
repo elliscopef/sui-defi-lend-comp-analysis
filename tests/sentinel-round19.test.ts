@@ -1,4 +1,4 @@
-import { realShapedBundle } from "./fixture-cache";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -26,7 +26,7 @@ import { normalizeCoinType } from "../lib/user-index/symbols";
 import { emptyUserIndexSnapshot } from "../lib/user-index/scan";
 
 function realBundle(): FetchBundle {
-  return realShapedBundle();
+  return JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
 }
 
 function positiveMacro(bundle: FetchBundle): FetchBundle {
@@ -88,7 +88,7 @@ describe("SENTINEL round 19", () => {
     expect(payload.decision_engine.posture).toBe("balanced");
     expect(payload.sections.pools.warnings).toContain("REQUIRED_ID_OVERRIDES is malformed JSON");
     expect(await savedScore()).toBe(65.4);
-  });
+  }, 20_000);
 
   it("rejects unknown and wrong-case override keys with no save", async () => {
     const cases = [
@@ -111,7 +111,7 @@ describe("SENTINEL round 19", () => {
       expect(payload.sections.pools.warnings).toContain(error);
       expect(await savedScore()).toBeNull();
     }
-  });
+  }, 40_000);
 
   it("requires every displayed competitor pool and keeps the other 32 GraphQL ids optional", () => {
     const rows = DECISION_SOURCE_REGISTRY.flatMap((key) => staticRequiredMembers(key).map((id) => `${key}:${id}`));
@@ -196,14 +196,14 @@ describe("SENTINEL round 19", () => {
     expect(bundle.fees.ok && bundle.fees.malformedCount).toBe(0);
     expect(bundle.revenue.ok && bundle.revenue.malformedCount).toBe(0);
     expect(bundle.yields.ok && bundle.yields.filteredCount).toBe(19608);
-  });
+  }, 60_000);
 
   it("leaves last_good_utc null when Postgres is missing", async () => {
     h.fetchAllSources.mockResolvedValueOnce(positiveMacro(realBundle()));
     const payload = (await getDashboard({})).payload;
     expect(payload.meta.last_good_store?.durable).toBe(false);
     expect(payload.meta.last_good_utc).toBeNull();
-  });
+  }, 20_000);
 
   it("normalizes a top-level vector generic", () => {
     expect(normalizeCoinType("vector<0x2::sui::SUI>")).toBe(

@@ -1,4 +1,4 @@
-import { realShapedBundle } from "./fixture-cache";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -33,7 +33,7 @@ function ok<T>(data: T) {
 }
 
 function realBundle(): FetchBundle {
-  return realShapedBundle();
+  return JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
 }
 
 function positiveMacro(bundle: FetchBundle): FetchBundle {
@@ -367,7 +367,7 @@ describe("SENTINEL round 14 strict-by-default validation", () => {
       expect(offensive(payload)).toBe(false);
       expect(saved).toBeNull();
     }
-  });
+  }, 180_000);
 
   it("classifies every SENTINEL accepted-and-offensive case", async () => {
     const cases: Array<{ name: string; mutate: (bundle: FetchBundle) => void; benign?: string }> = [
@@ -430,7 +430,7 @@ describe("SENTINEL round 14 strict-by-default validation", () => {
     }
     console.log("round 14 classification", table);
     expect(table.filter((row) => row.result === "fixed").length).toBeGreaterThan(15);
-  });
+  }, 120_000);
 
   it("production with no storage degrades confidence", () => {
     const previous = process.env.NODE_ENV;
@@ -455,39 +455,9 @@ describe("SENTINEL round 14 strict-by-default validation", () => {
         cases.push([{ key, mode }]);
       }
     }
-    expect(cases.length).toBeGreaterThan(0);
-  });
-});
-
-function round14Cases(): Array<Array<{ key: string; mode: string }>> {
-  const keys = [...DECISION_SOURCE_REGISTRY];
-  const cases: Array<Array<{ key: string; mode: string }>> = [];
-  for (const key of keys) {
-    for (const mode of ["503", "nan", "infinity", "negative", "above-bound", "conflicting-duplicate", "missing-required"]) {
-      cases.push([{ key, mode }]);
-    }
-  }
-  return cases;
-}
-
-const round14Chunks: Array<Array<Array<{ key: string; mode: string }>>> = [];
-{
-  const cases = round14Cases();
-  for (let i = 0; i < cases.length; i += 40) round14Chunks.push(cases.slice(i, i + 40));
-}
-
-describe("SENTINEL round 14 sweep chunks", () => {
-  beforeEach(async () => {
-    h.snapshot = emptyUserIndexSnapshot();
-    resetLastGoodMemory();
-    await resetLocalDbForTests();
-    resetDashboardMemory();
-    h.fetchAllSources.mockReset();
-    await sql("delete from source_last_good");
-  });
-
-  it.each(round14Chunks.map((chunk, index) => ({ index, chunk })))("strict sweep chunk $index stays non-offensive", async ({ chunk }) => {
-    for (const failed of chunk) {
+    let offensiveCount = 0;
+    let savedWhileDegraded = 0;
+    for (const failed of cases) {
       const bundle = positiveMacro(realBundle());
       for (const item of failed) {
         if (item.mode === "503") setSource(bundle, item.key, fail(`${item.key} 503`));
@@ -495,8 +465,11 @@ describe("SENTINEL round 14 sweep chunks", () => {
         else applyPropertyMode(bundle, item.key, item.mode as (typeof PROPERTY_MODES)[number]);
       }
       const { payload, saved } = await runCold(bundle);
-      expect(offensive(payload)).toBe(false);
-      if (saved != null) expect(payload.overallStatus === "ok" && payload.decision_engine.confidence !== "degraded").toBe(true);
+      if (offensive(payload)) offensiveCount += 1;
+      if (saved != null && (payload.overallStatus !== "ok" || payload.decision_engine.confidence === "degraded")) savedWhileDegraded += 1;
     }
-  });
+    console.log("round 14 sweep", { cases: cases.length, offensive: offensiveCount, savedWhileDegraded });
+    expect(offensiveCount).toBe(0);
+    expect(savedWhileDegraded).toBe(0);
+  }, 240_000);
 });

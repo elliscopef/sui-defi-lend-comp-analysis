@@ -74,19 +74,10 @@ export function storeDurability(): {
   return { durable: true, kind: "pglite-file" };
 }
 
-let testTransactionOpen = false;
-
 export async function resetLocalDbForTests(): Promise<void> {
-  if ((process.env.DATABASE_URL?.trim() ?? "") !== "") {
-    await sql("delete from source_last_good");
-    return;
-  }
-  cache.dbLocal ??= startLocal().catch((error: unknown) => {
+  if (cache.dbLocal) {
+    const db = await cache.dbLocal;
+    await db.close().catch(() => undefined);
     cache.dbLocal = undefined;
-    throw error;
-  });
-  const db = await cache.dbLocal;
-  if (testTransactionOpen) await db.exec("rollback");
-  await db.exec("begin");
-  testTransactionOpen = true;
+  }
 }

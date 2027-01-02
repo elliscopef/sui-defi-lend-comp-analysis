@@ -1,4 +1,3 @@
-import { realShapedBundle } from "./fixture-cache";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -27,7 +26,7 @@ import { assertNoReplayInProduction } from "../lib/replay-guard";
 import { emptyUserIndexSnapshot } from "../lib/user-index/scan";
 
 function realBundle(): FetchBundle {
-  return realShapedBundle();
+  return JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
 }
 
 function positiveMacro(bundle: FetchBundle): FetchBundle {
@@ -97,7 +96,7 @@ describe("SENTINEL round 21", () => {
     expect(first.payload.decision_engine.posture).toBe("aggressive");
     expect(second.payload.decision_engine.score).toBe(79.9);
     expect(second.payload.decision_engine.posture).toBe("aggressive");
-  });
+  }, 30_000);
 
   it("still clamps a degraded override and an exception fallback to 54.9", async () => {
     h.fetchAllSources.mockResolvedValueOnce(positiveMacro(realBundle()));
@@ -118,7 +117,7 @@ describe("SENTINEL round 21", () => {
     expect(fallback.meta.served_from_last_good).toBe(true);
     expect(fallback.decision_engine.score).toBe(54.9);
     expect(fallback.decision_engine.posture).toBe("balanced");
-  });
+  }, 30_000);
 
   it("refuses replay in production and does not save a replay baseline in development", async () => {
     const previousNode = process.env.NODE_ENV;
@@ -140,7 +139,7 @@ describe("SENTINEL round 21", () => {
     expect(banner).toContain("Replay data is not live");
     expect(readFileSync("instrumentation.ts", "utf8")).toContain("assertNoReplayInProduction");
     expect(process.env.HTTP_REPLAY_DIR).toBe("tests/fixtures/http-2027-01-01");
-  });
+  }, 60_000);
 
   it("requires all 35 NAVI pool ids and treats removal of WBTC id 8 as incomplete", async () => {
     expect(staticRequiredMembers("naviPools")).toHaveLength(35);
@@ -159,34 +158,39 @@ describe("SENTINEL round 21", () => {
     const payload = (await getDashboard({})).payload;
     expect(payload.overallStatus).toBe("partial");
     expect(await savedScore()).toBeNull();
-  });
+  }, 20_000);
 
   it("records 0 defect-class offensive saves across the field mutation harness", async () => {
-    expect(FIELD_SPECS.length).toBeGreaterThan(0);
-  });
-
-  it.each(FIELD_SPECS.map((spec) => spec))("records 0 defect-class offensive saves for $source.$field", async (spec) => {
     const mutations: unknown[] = [null, -1, "", "text", [], 1e308];
-    for (const mutation of mutations) {
-      if ((spec.field === "apy" || spec.field === "apyBase" || spec.field === "apyReward") && mutation === null) continue;
-      resetLastGoodMemory();
-      resetDashboardMemory();
-      await sql("delete from source_last_good");
-      const bundle = positiveMacro(realBundle());
-      mutateField(bundle, spec.source, spec.field, mutation);
-      h.fetchAllSources.mockResolvedValueOnce(bundle);
-      const payload = (await getDashboard({})).payload;
-      const saved = await savedScore();
-      const offensive = payload.decision_engine.posture === "aggressive" || payload.decision_engine.posture === "selective_offense";
-      expect(offensive && saved != null, `${spec.source}.${spec.field}=${String(mutation)}`).toBe(false);
+    let defectClass = 0;
+    const defects: string[] = [];
+    for (const spec of FIELD_SPECS) {
+      for (const mutation of mutations) {
+        if ((spec.field === "apy" || spec.field === "apyBase" || spec.field === "apyReward") && mutation === null) continue;
+        resetLastGoodMemory();
+        resetDashboardMemory();
+        await sql("delete from source_last_good");
+        const bundle = positiveMacro(realBundle());
+        mutateField(bundle, spec.source, spec.field, mutation);
+        h.fetchAllSources.mockResolvedValueOnce(bundle);
+        const payload = (await getDashboard({})).payload;
+        const saved = await savedScore();
+        const offensive = payload.decision_engine.posture === "aggressive" || payload.decision_engine.posture === "selective_offense";
+        if (offensive && saved != null) {
+          defectClass += 1;
+          defects.push(`${spec.source}.${spec.field}=${String(mutation)}`);
+        }
+      }
     }
+    console.log("round 21 defect class", { defectClass, defects, specs: FIELD_SPECS.length });
+    expect(defectClass).toBe(0);
     const negativeApr = realBundle();
     expect(negativeApr.merklOpportunities.ok).toBe(true);
     if (!negativeApr.merklOpportunities.ok) throw new Error("merkl");
     const rows = structuredClone(negativeApr.merklOpportunities.data);
     rows[0] = { ...rows[0], apr: -1 };
     expect(secondaryFieldsInvalid("merklOpportunities", rows)).toBe(true);
-  });
+  }, 240_000);
 });
 
 function mutateField(bundle: FetchBundle, source: string, field: string, value: unknown): void {

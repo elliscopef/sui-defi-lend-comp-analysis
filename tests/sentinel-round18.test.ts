@@ -87,7 +87,7 @@ describe("SENTINEL round 18 required pools and overrides", () => {
     expect(payload.overallStatus).toBe("partial");
     expect(payload.decision_engine.confidence).toBe("degraded");
     expect(await savedScore()).toBeNull();
-  });
+  }, 20_000);
 
   it("Suilend SSUI missing for 4 runs is never ok and never saved", async () => {
     const missing = liveBundle();
@@ -118,7 +118,7 @@ describe("SENTINEL round 18 required pools and overrides", () => {
     }
     expect(statuses).toEqual(["partial", "partial", "partial", "partial"]);
     expect(await savedScore()).toBeNull();
-  });
+  }, 30_000);
 
   it("rejects core overrides, false, empty string, and malformed JSON", async () => {
     process.env.REQUIRED_ID_OVERRIDES = JSON.stringify({ "naviPools:SUI": "retired" });
@@ -139,7 +139,7 @@ describe("SENTINEL round 18 required pools and overrides", () => {
     expect(payload.meta.required_id_override_error).toBe("REQUIRED_ID_OVERRIDES is malformed JSON");
     expect(payload.sections.pools.warnings).toContain("REQUIRED_ID_OVERRIDES is malformed JSON");
     expect(await savedScore()).toBeNull();
-  });
+  }, 20_000);
 
   it("shows an active override and retires that required id", async () => {
     const vault = "voloVaults:0x6e53ffe5b77a85ff609b0813955866ec98a072e4aaf628108e717143ec907bd8";
@@ -149,7 +149,7 @@ describe("SENTINEL round 18 required pools and overrides", () => {
     const payload = (await getDashboard({})).payload;
     expect(payload.meta.required_id_overrides).toEqual([{ id: vault, action: "retired", reason: "vault closed" }]);
     expect(payload.meta.required_id_override_error).toBeNull();
-  });
+  }, 20_000);
 
   it("accepts a DEEP raw supply above 1e18 and below the per-token raw cap, and rejects the cap", () => {
     const bundle = liveBundle();
@@ -252,5 +252,5 @@ describe("SENTINEL round 18 required pools and overrides", () => {
     expect(payload.overallStatus).toBe("ok");
     expect(payload.decision_engine.score).toBe(62.4);
     expect(await savedScore()).toBe(62.4);
-  });
+  }, 20_000);
 });

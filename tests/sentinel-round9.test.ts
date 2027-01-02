@@ -1,4 +1,4 @@
-import { realShapedBundle } from "./fixture-cache";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -28,7 +28,7 @@ function fail(error: string) {
 }
 
 function realBundle(): FetchBundle {
-  return realShapedBundle();
+  return JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
 }
 
 function withPositiveBridge(bundle: FetchBundle): FetchBundle {

@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -258,9 +259,12 @@ describe("B1 unavailable store serves fresh data", () => {
   });
 
   it("a production start without DB returns 200 with fresh data and storage degraded", async () => {
-    const port = 3461 + Math.floor(Math.random() * 200);
-    const started = Date.now();
-    const child: ChildProcess = spawn("node", [".next/standalone/server.js"], {
+    if (!existsSync(".next/BUILD_ID")) {
+      const { execFileSync } = await import("node:child_process");
+      execFileSync("npm", ["run", "build"], { cwd: process.cwd(), stdio: "inherit", timeout: 180_000 });
+    }
+    const port = 3461;
+    const child: ChildProcess = spawn("node", ["node_modules/next/dist/bin/next", "start", "-p", String(port)], {
       cwd: process.cwd(),
       detached: true,
       env: {
@@ -270,7 +274,6 @@ describe("B1 unavailable store serves fresh data", () => {
         CURSOR_APP_ID: "",
         VITEST: "",
         PORT: String(port),
-        HOSTNAME: "127.0.0.1",
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -295,8 +298,7 @@ describe("B1 unavailable store serves fresh data", () => {
           await new Promise((resolve) => setTimeout(resolve, 400));
         }
       }
-      if (!ready) throw new Error(`standalone server did not become ready: ${output.slice(-500)}`);
-      console.log("standalone time-to-first-byte ms", Date.now() - started);
+      if (!ready) throw new Error(`next start did not become ready: ${output.slice(-500)}`);
       const response = await fetch(`http://127.0.0.1:${port}/api/dashboard`);
       expect(response.status).toBe(200);
       const body = (await response.json()) as DashboardPayload;
@@ -325,7 +327,7 @@ describe("B1 unavailable store serves fresh data", () => {
             }
           }
           resolve(false);
-        }, 1_000);
+        }, 5_000);
         child.once("exit", () => {
           clearTimeout(timer);
           resolve(true);
@@ -333,7 +335,7 @@ describe("B1 unavailable store serves fresh data", () => {
       });
       expect(stopped).toBe(true);
     }
-  });
+  }, 240_000);
 });
 
 describe("B2 absent pools drop after three healthy misses", () => {

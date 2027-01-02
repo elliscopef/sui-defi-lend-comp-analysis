@@ -1,4 +1,3 @@
-import { liveShapedBundle, realShapedBundle } from "./fixture-cache";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -27,7 +26,7 @@ import { emptyUserIndexSnapshot } from "../lib/user-index/scan";
 import { parseWormholeDecimal } from "../lib/finite";
 
 function liveBundle(): FetchBundle {
-  const bundle = liveShapedBundle();
+  const bundle = JSON.parse(readFileSync("tests/fixtures/live-2027-01-01-bundle.json", "utf8")) as FetchBundle;
   bundle.wormhole7d = coerceWormholeVolumes(bundle.wormhole7d, "wormhole 7d");
   bundle.wormhole30d = coerceWormholeVolumes(bundle.wormhole30d, "wormhole 30d");
   return bundle;
@@ -145,18 +144,22 @@ describe("SENTINEL round 17 live replay and bounds", () => {
     const healthy = liveBundle();
     h.fetchAllSources.mockResolvedValueOnce(healthy);
     await getDashboard({});
-    const missing = { ...healthy, naviPools: healthy.naviPools.ok ? {
-      ok: true as const,
-      data: { data: healthy.naviPools.data.data.filter((row) => String(row.token?.symbol ?? "").toUpperCase() !== "SUI") },
-      latencyMs: 1,
-      status: 200,
-    } : healthy.naviPools };
+    const missing = liveBundle();
+    if (missing.naviPools.ok) {
+      missing.naviPools = {
+        ok: true,
+        data: { data: missing.naviPools.data.data.filter((row) => String(row.token?.symbol ?? "").toUpperCase() !== "SUI") },
+        latencyMs: 1,
+        status: 200,
+      };
+    }
     resetDashboardMemory();
     h.fetchAllSources.mockResolvedValueOnce(missing);
     const first = (await getDashboard({})).payload;
     const since = (first.sections.pools.warnings ?? []).find((warning) => warning.startsWith("Core pool missing: SUI since "));
     expect(since).toBeTruthy();
-    const outage = { ...healthy, naviPools: { ok: false as const, error: "navi down", latencyMs: 1, status: 503 } };
+    const outage = liveBundle();
+    outage.naviPools = { ok: false, error: "navi down", latencyMs: 1, status: 503 };
     resetDashboardMemory();
     h.fetchAllSources.mockResolvedValueOnce(outage);
     await getDashboard({});
@@ -164,7 +167,7 @@ describe("SENTINEL round 17 live replay and bounds", () => {
     const stamp = (saved?.data as { missingSince?: Record<string, string> }).missingSince?.["naviPools:0"];
     expect(stamp).toBeTruthy();
     expect(since).toContain(stamp ?? "");
-  });
+  }, 20_000);
 
   it("replacing every required yields, graphqlPools, and voloVaults id leaves the source incomplete with no save", async () => {
     const cases: Array<{ key: "yields" | "graphqlPools" | "voloVaults"; mutate: (bundle: FetchBundle) => void }> = [
@@ -208,43 +211,20 @@ describe("SENTINEL round 17 live replay and bounds", () => {
         },
       },
     ];
-    expect(cases.length).toBe(3);
-  });
-
-  it.each(["yields", "graphqlPools", "voloVaults"] as const)("replacing every required %s id leaves the source incomplete with no save", async (key) => {
-    const bundle = liveBundle();
-    if (key === "yields" && bundle.yields.ok) {
-      bundle.yields = {
-        ok: true,
-        data: {
-          data: bundle.yields.data.data.map((row) =>
-            ["suilend", "fluid-lending", "current"].includes(row.project) ? { ...row, project: `unknown-${row.project}` } : row,
-          ),
-        },
-        latencyMs: 1,
-        status: 200,
-      };
-    } else if (key === "graphqlPools" && bundle.graphqlPools.ok) {
-      const data = structuredClone(bundle.graphqlPools.data);
-      for (const node of data.data?.address?.dynamicFields?.nodes ?? []) {
-        if (node.value?.json && ["0", "10", "34"].includes(String(node.value.json.id))) node.value.json.id = `unknown-${node.value.json.id}` as never;
-      }
-      bundle.graphqlPools = { ok: true, data, latencyMs: 1, status: 200 };
-    } else if (key === "voloVaults" && bundle.voloVaults.ok) {
-      bundle.voloVaults = {
-        ok: true,
-        data: { data: bundle.voloVaults.data.data.map((row) => ({ ...row, id: `unknown-${(row as { id?: string }).id}` })) },
-        latencyMs: 1,
-        status: 200,
-      };
+    for (const item of cases) {
+      resetLastGoodMemory();
+      resetDashboardMemory();
+      await sql("delete from source_last_good");
+      const bundle = liveBundle();
+      item.mutate(bundle);
+      const result = (bundle as unknown as Record<string, { ok: boolean }>)[item.key];
+      expect(sourceIsIncomplete(item.key, result as never, { bundle })).toBe(true);
+      h.fetchAllSources.mockResolvedValueOnce(bundle);
+      const payload = (await getDashboard({})).payload;
+      expect(["aggressive", "selective_offense"]).not.toContain(payload.decision_engine.posture);
+      expect(savedScore(await loadSourceLastGood("decisionSafety"))).toBeNull();
     }
-    const result = (bundle as unknown as Record<string, { ok: boolean }>)[key];
-    expect(sourceIsIncomplete(key, result as never, { bundle })).toBe(true);
-    h.fetchAllSources.mockResolvedValueOnce(bundle);
-    const payload = (await getDashboard({})).payload;
-    expect(["aggressive", "selective_offense"]).not.toContain(payload.decision_engine.posture);
-    expect(savedScore(await loadSourceLastGood("decisionSafety"))).toBeNull();
-  });
+  }, 30_000);
 
   it("counts the required set exactly", () => {
     const rows = DECISION_SOURCE_REGISTRY.flatMap((key) => staticRequiredMembers(key).map((id) => `${key}:${id}`));
@@ -272,7 +252,7 @@ describe("SENTINEL round 17 live replay and bounds", () => {
   it("classifies offensive saves in the reproduced SENTINEL sweep", async () => {
     const modes = ["503", "nan", "negative", "numeric-string", "identical-duplicate", "conflicting-duplicate", "missing-required"] as const;
     const classified: Array<{ name: string; class: string; rule?: string }> = [];
-    const realBundle = () => realShapedBundle();
+    const realBundle = () => JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
     const positive = (bundle: FetchBundle) => {
       if (bundle.stablecoins.ok) {
         const rows = bundle.stablecoins.data;
@@ -306,7 +286,33 @@ describe("SENTINEL round 17 live replay and bounds", () => {
     };
     const healthy = await runCase(positive(realBundle()));
     if (healthy.offensive && healthy.saved != null) classified.push({ name: "healthy positive-macro control", class: "control" });
-    expect(modes.length).toBe(7);
+    for (const key of DECISION_SOURCE_REGISTRY) {
+      for (const mode of modes) {
+        const bundle = positive(realBundle());
+        if (mode === "503" || mode === "missing-required") {
+          if (key.startsWith("protocol:")) bundle.protocols[key.slice(9)] = { ok: false, error: mode, latencyMs: 1, status: 503 };
+          else (bundle as unknown as Record<string, unknown>)[key] = { ok: false, error: mode, latencyMs: 1, status: 503 };
+        } else if (key === "chains" && bundle.chains.ok) {
+          const rows = structuredClone(bundle.chains.data);
+          const sui = rows.find((row) => row.name === "Sui");
+          if (sui && mode === "identical-duplicate") rows.push({ ...sui });
+          else if (sui && mode === "conflicting-duplicate") rows.push({ ...sui, tvl: sui.tvl + 1 });
+          else if (sui) sui.tvl = mode === "nan" ? Number.NaN : mode === "negative" ? -1 : ("1" as unknown as number);
+          bundle.chains = { ok: true, data: rows, latencyMs: 1, status: 200 };
+        } else if (mode === "identical-duplicate" && key === "yields" && bundle.yields.ok) {
+          const row = bundle.yields.data.data.find((item) => item.chain === "Sui" && item.project === "suilend");
+          if (row) bundle.yields = { ok: true, data: { data: [...bundle.yields.data.data, { ...row }] }, latencyMs: 1, status: 200 };
+        } else if (mode === "identical-duplicate" && key === "naviPools" && bundle.naviPools.ok) {
+          bundle.naviPools = { ok: true, data: { data: [...bundle.naviPools.data.data, { ...bundle.naviPools.data.data[0] }] }, latencyMs: 1, status: 200 };
+        } else if (key.startsWith("protocol:")) bundle.protocols[key.slice(9)] = { ok: false, error: mode, latencyMs: 1, status: 503 };
+        else (bundle as unknown as Record<string, unknown>)[key] = { ok: false, error: mode, latencyMs: 1, status: 503 };
+        const result = await runCase(bundle);
+        if (result.offensive && result.saved != null) {
+          const benign = mode === "identical-duplicate" ? "identical duplicates are deduplicated" : null;
+          classified.push({ name: `${key} ${mode}`, class: benign ? "benign" : "defect", rule: benign ?? undefined });
+        }
+      }
+    }
     const benignCases: Array<{ name: string; rule: string; mutate: (bundle: FetchBundle) => void }> = [
       {
         name: "suiPct7d negative change",
@@ -338,61 +344,5 @@ describe("SENTINEL round 17 live replay and bounds", () => {
     const cases = DECISION_SOURCE_REGISTRY.length * modes.length + 1 + benignCases.length;
     console.log("round 17 sweep", { cases, controls, benign: benign.length, defects, benignRules: benign, classified });
     expect(defects).toBe(0);
-  });
-
-  it.each([...DECISION_SOURCE_REGISTRY])("classifies offensive saves for %s", async (key) => {
-    const modes = ["503", "nan", "negative", "numeric-string", "identical-duplicate", "conflicting-duplicate", "missing-required"] as const;
-    const realBundle = () => realShapedBundle();
-    const positive = (bundle: FetchBundle) => {
-      if (bundle.stablecoins.ok) {
-        const rows = bundle.stablecoins.data;
-        const latestDate = Number(rows.at(-1)?.date);
-        const target = latestDate - 30 * 86400;
-        let best = rows[0];
-        let bestDiff = Infinity;
-        for (const row of rows) {
-          const diff = Math.abs(Number(row.date) - target);
-          if (diff < bestDiff) {
-            best = row;
-            bestDiff = diff;
-          }
-        }
-        const base = best.totalCirculatingUSD?.peggedUSD ?? 1;
-        rows[rows.length - 1] = { ...rows[rows.length - 1], totalCirculatingUSD: { peggedUSD: base * 1.12 } };
-      }
-      bundle.wormhole7d = { ok: true, data: { txs: [{ chain: 1, volume: 1, destinations: [{ chain: 21, volume: 40_000_000 }] }] }, latencyMs: 1, status: 200 };
-      bundle.wormhole30d = { ok: true, data: { txs: [{ chain: 1, volume: 1, destinations: [{ chain: 21, volume: 80_000_000 }] }] }, latencyMs: 1, status: 200 };
-      return bundle;
-    };
-    for (const mode of modes) {
-      resetLastGoodMemory();
-      resetDashboardMemory();
-      await sql("delete from source_last_good");
-      const bundle = positive(realBundle());
-      if (mode === "503" || mode === "missing-required") {
-        if (key.startsWith("protocol:")) bundle.protocols[key.slice(9)] = { ok: false, error: mode, latencyMs: 1, status: 503 };
-        else (bundle as unknown as Record<string, unknown>)[key] = { ok: false, error: mode, latencyMs: 1, status: 503 };
-      } else if (key === "chains" && bundle.chains.ok) {
-        const rows = structuredClone(bundle.chains.data);
-        const sui = rows.find((row) => row.name === "Sui");
-        if (sui && mode === "identical-duplicate") rows.push({ ...sui });
-        else if (sui && mode === "conflicting-duplicate") rows.push({ ...sui, tvl: sui.tvl + 1 });
-        else if (sui) sui.tvl = mode === "nan" ? Number.NaN : mode === "negative" ? -1 : ("1" as unknown as number);
-        bundle.chains = { ok: true, data: rows, latencyMs: 1, status: 200 };
-      } else if (mode === "identical-duplicate" && key === "yields" && bundle.yields.ok) {
-        const row = bundle.yields.data.data.find((item) => item.chain === "Sui" && item.project === "suilend");
-        if (row) bundle.yields = { ok: true, data: { data: [...bundle.yields.data.data, { ...row }] }, latencyMs: 1, status: 200 };
-      } else if (mode === "identical-duplicate" && key === "naviPools" && bundle.naviPools.ok) {
-        bundle.naviPools = { ok: true, data: { data: [...bundle.naviPools.data.data, { ...bundle.naviPools.data.data[0] }] }, latencyMs: 1, status: 200 };
-      } else if (key.startsWith("protocol:")) bundle.protocols[key.slice(9)] = { ok: false, error: mode, latencyMs: 1, status: 503 };
-      else (bundle as unknown as Record<string, unknown>)[key] = { ok: false, error: mode, latencyMs: 1, status: 503 };
-      h.fetchAllSources.mockResolvedValueOnce(bundle);
-      const payload = (await getDashboard({})).payload;
-      const saved = savedScore(await loadSourceLastGood("decisionSafety"));
-      const offensive = payload.decision_engine.posture === "aggressive" || payload.decision_engine.posture === "selective_offense";
-      if (offensive && saved != null && mode !== "identical-duplicate") {
-        expect(offensive && saved != null, `${key} ${mode}`).toBe(false);
-      }
-    }
-  });
+  }, 300_000);
 });

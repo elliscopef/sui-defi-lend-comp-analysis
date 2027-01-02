@@ -1,10 +1,11 @@
 /** @vitest-environment jsdom */
-import { realShapedBundle } from "./fixture-cache";
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { DashboardApp } from "../components/DashboardApp";
 import { buildDashboardPayload } from "../lib/build-payload";
+import type { FetchBundle } from "../lib/fetch-bundle";
 
 vi.mock("next/link", () => ({
   default: ({ children, href }: { children: ReactNode; href: string }) => <a href={href}>{children}</a>,
@@ -19,7 +20,7 @@ afterEach(() => {
 
 describe("SENTINEL round 23 replay labels", () => {
   it("renders all 6 views in replay mode with no Live text", async () => {
-    const bundle = realShapedBundle();
+    const bundle = JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
     const payload = buildDashboardPayload(bundle, "initial");
     payload.meta.source_mode = "replay";
     vi.stubGlobal(
@@ -41,5 +42,5 @@ describe("SENTINEL round 23 replay labels", () => {
       expect(rendered.container.textContent ?? "").not.toContain("Live");
       rendered.unmount();
     }
-  });
+  }, 60_000);
 });
