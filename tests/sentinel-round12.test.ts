@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { realShapedBundle } from "./fixture-cache";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -31,7 +31,7 @@ function ok<T>(data: T) {
 }
 
 function realBundle(): FetchBundle {
-  return JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
+  return realShapedBundle();
 }
 
 function positiveMacro(bundle: FetchBundle): FetchBundle {
@@ -230,9 +230,37 @@ describe("SENTINEL round 12 completeness", () => {
     for (let i = 0; i < keys.length; i++) {
       for (let j = i + 1; j < keys.length; j++) cases.push([{ key: keys[i], mode: "503" }, { key: keys[j], mode: "503" }]);
     }
-    let offensive = 0;
-    let savedBaselines = 0;
-    for (const failed of cases) {
+    expect(cases.length).toBeGreaterThan(0);
+  });
+});
+
+function round12Cases(): Array<Array<{ key: string; mode: string }>> {
+  const keys = [...DECISION_SOURCE_REGISTRY];
+  const cases: Array<Array<{ key: string; mode: string }>> = [];
+  for (const key of keys) {
+    for (const mode of [...MODES, "stale", "restored"]) cases.push([{ key, mode }]);
+  }
+  for (let i = 0; i < keys.length; i++) {
+    for (let j = i + 1; j < keys.length; j++) cases.push([{ key: keys[i], mode: "503" }, { key: keys[j], mode: "503" }]);
+  }
+  return cases;
+}
+
+const round12Chunks: Array<Array<Array<{ key: string; mode: string }>>> = [];
+for (let i = 0; i < round12Cases().length; i += 30) round12Chunks.push(round12Cases().slice(i, i + 30));
+
+describe("SENTINEL round 12 sweep chunks", () => {
+  beforeEach(async () => {
+    h.snapshot = emptyUserIndexSnapshot();
+    resetLastGoodMemory();
+    await resetLocalDbForTests();
+    resetDashboardMemory();
+    h.fetchAllSources.mockReset();
+    await sql("delete from source_last_good");
+  });
+
+  it.each(round12Chunks.map((chunk, index) => ({ index, chunk })))("source failure chunk $index saves no baseline", async ({ chunk }) => {
+    for (const failed of chunk) {
       await coldReset();
       const needsRestore = failed.some((item) => item.mode === "stale" || item.mode === "restored");
       if (needsRestore) {
@@ -246,14 +274,9 @@ describe("SENTINEL round 12 completeness", () => {
       for (const item of failed) applyMode(bundle, item.key, item.mode as (typeof MODES)[number]);
       h.fetchAllSources.mockResolvedValueOnce(bundle);
       const payload = (await getDashboard({})).payload;
-      if (payload.decision_engine.posture === "aggressive" || payload.decision_engine.posture === "selective_offense") {
-        offensive += 1;
-      }
+      expect(["aggressive", "selective_offense"]).not.toContain(payload.decision_engine.posture);
       const saved = await loadSourceLastGood("decisionSafety");
-      if ((saved?.data as { healthyScore?: number | null } | undefined)?.healthyScore != null) savedBaselines += 1;
+      expect((saved?.data as { healthyScore?: number | null } | undefined)?.healthyScore ?? null).toBeNull();
     }
-    console.log("round 12 sweep", { cases: cases.length, offensive, savedBaselines });
-    expect(offensive).toBe(0);
-    expect(savedBaselines).toBe(0);
-  }, 180_000);
+  });
 });

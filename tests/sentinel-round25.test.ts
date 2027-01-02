@@ -1,0 +1,154 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { emptyUserIndexSnapshot } from "../lib/user-index/scan";
+import { realShapedBundle } from "./fixture-cache";
+
+const h = vi.hoisted(() => ({
+  snapshot: null as unknown,
+  fetchAllSources: vi.fn(),
+}));
+
+vi.mock("../lib/user-index/store", () => ({
+  ensureUserIndexStarted: vi.fn(),
+  getUserIndexSnapshot: () => h.snapshot,
+}));
+
+vi.mock("../lib/fetch-bundle", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/fetch-bundle")>()),
+  fetchAllSources: h.fetchAllSources,
+}));
+
+import { fetchCoinMetadata } from "../lib/adapters/onchain-pools";
+import { getDashboard, resetDashboardMemory } from "../lib/dashboard-store";
+import { resetLocalDbForTests, sql } from "../lib/db";
+import {
+  failNextLastGoodCommitForTests,
+  loadSourceLastGood,
+  resetLastGoodMemory,
+} from "../lib/last-good-store";
+
+const SUI = "0x2::sui::SUI";
+
+function metadataResponse(symbol: string, decimals: number) {
+  return new Response(JSON.stringify({ data: { coinMetadata: { symbol, decimals }, c0: { symbol, decimals } } }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+beforeEach(async () => {
+  h.snapshot = emptyUserIndexSnapshot();
+  resetLastGoodMemory();
+  await resetLocalDbForTests();
+  resetDashboardMemory();
+  h.fetchAllSources.mockReset();
+  delete process.env.HTTP_REPLAY_DIR;
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  delete process.env.HTTP_REPLAY_DIR;
+});
+
+describe("SENTINEL round 25 metadata and persistence", () => {
+  it("replay metadata is not reused after switching to live", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "navi-replay-"));
+    const normalized = "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI";
+    const body = JSON.stringify({
+      query: "query($coinType: String!) { coinMetadata(coinType: $coinType) { symbol decimals } }",
+      variables: { coinType: normalized },
+    });
+    writeFileSync(
+      join(dir, "manifest.json"),
+      JSON.stringify({
+        records: [
+          {
+            method: "POST",
+            url: "https://graphql.mainnet.sui.io/graphql",
+            body,
+            status: 200,
+            response: { data: { coinMetadata: { symbol: "REPLAYSUI", decimals: 3 } } },
+          },
+        ],
+      }),
+    );
+    process.env.HTTP_REPLAY_DIR = dir;
+    const replay = await fetchCoinMetadata([SUI]);
+    expect([...replay.values()][0]?.symbol).toBe("REPLAYSUI");
+
+    delete process.env.HTTP_REPLAY_DIR;
+    const fetchMock = vi.fn(async () => metadataResponse("SUI", 9));
+    vi.stubGlobal("fetch", fetchMock);
+    const live = await fetchCoinMetadata([SUI]);
+    expect(fetchMock).toHaveBeenCalled();
+    expect([...live.values()][0]?.symbol).toBe("SUI");
+    expect([...live.values()][0]?.decimals).toBe(9);
+    expect([...live.values()].some((row) => row.symbol === "REPLAYSUI")).toBe(false);
+  });
+
+  it("retries metadata on the next refresh after the upstream recovers", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("unavailable", { status: 503 }))
+      .mockResolvedValueOnce(metadataResponse("SUI", 9));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(fetchCoinMetadata([SUI])).rejects.toThrow(/HTTP 503|metadata/);
+    const recovered = await fetchCoinMetadata([SUI]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect([...recovered.values()][0]).toEqual({ symbol: "SUI", decimals: 9 });
+  });
+
+  it("bounds metadata attempts and time when every metadata response is 503", async () => {
+    const fetchMock = vi.fn(async () => new Response("unavailable", { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const started = Date.now();
+    await expect(fetchCoinMetadata([SUI, "0x2::sui::SUI"])).rejects.toThrow(/HTTP 503|metadata/);
+    const elapsed = Date.now() - started;
+    console.log("metadata all-503", { attempts: fetchMock.mock.calls.length, elapsedMs: elapsed });
+    expect(fetchMock.mock.calls.length).toBe(1);
+    expect(elapsed).toBeLessThan(2_000);
+  });
+
+  it("rewrites last-good rows after a failed commit and keeps that across a memory reset", async () => {
+    const bundle = realShapedBundle();
+    h.fetchAllSources.mockResolvedValue(bundle);
+    const first = (await getDashboard({ refresh: true })).payload;
+    expect(first.meta.last_good_store?.status).toBe("live");
+    const before = await sql<{ payload: unknown }>("select payload from source_last_good where source_key = 'stablecoins'");
+    expect(before).toHaveLength(1);
+
+    const changed = realShapedBundle();
+    if (changed.stablecoins.ok) {
+      changed.stablecoins = {
+        ...changed.stablecoins,
+        data: changed.stablecoins.data.map((row, index) =>
+          index === 0 ? { ...row, totalCirculatingUSD: { peggedUSD: 123 } } : row,
+        ),
+      };
+    }
+    h.fetchAllSources.mockResolvedValue(changed);
+    failNextLastGoodCommitForTests();
+    resetDashboardMemory();
+    const failed = (await getDashboard({ refresh: true })).payload;
+    expect(failed.overallStatus).not.toBe("ok");
+    const stale = await sql<{ payload: Array<{ totalCirculatingUSD?: { peggedUSD?: number } }> }>(
+      "select payload from source_last_good where source_key = 'stablecoins'",
+    );
+    expect(stale[0]?.payload[0]?.totalCirculatingUSD?.peggedUSD).not.toBe(123);
+
+    resetDashboardMemory();
+    const retried = (await getDashboard({ refresh: true })).payload;
+    const written = await sql<{ payload: Array<{ totalCirculatingUSD?: { peggedUSD?: number } }> }>(
+      "select payload from source_last_good where source_key = 'stablecoins'",
+    );
+    expect(written[0]?.payload[0]?.totalCirculatingUSD?.peggedUSD).toBe(123);
+    expect(retried.meta.last_good_store?.status).toBe("live");
+
+    resetLastGoodMemory();
+    resetDashboardMemory();
+    const afterRestart = await loadSourceLastGood("stablecoins");
+    expect((afterRestart?.data as Array<{ totalCirculatingUSD?: { peggedUSD?: number } }>)[0]?.totalCirculatingUSD?.peggedUSD).toBe(123);
+  });
+});

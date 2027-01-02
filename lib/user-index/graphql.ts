@@ -45,10 +45,13 @@ export function ownerAddress(owner: GraphqlOwner | null | undefined): string | n
 export async function graphqlQuery<T>(
   query: string,
   variables?: Record<string, unknown>,
+  limits?: { attempts?: number; timeoutMs?: number; allowErrors?: boolean },
 ): Promise<T> {
   let lastError = "GraphQL request failed";
-  const deadline = Date.now() + OVERALL_DEADLINE_MS;
-  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+  const attempts = limits?.attempts ?? MAX_RETRIES;
+  const timeoutMs = limits?.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const deadline = Date.now() + (limits?.timeoutMs ?? OVERALL_DEADLINE_MS);
+  for (let attempt = 0; attempt < attempts; attempt++) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
       lastError = "GraphQL overall deadline exceeded";
@@ -64,11 +67,11 @@ export async function graphqlQuery<T>(
         },
         body: JSON.stringify({ query, variables }),
         cache: "no-store",
-        signal: AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, remaining)),
+        signal: AbortSignal.timeout(Math.min(timeoutMs, remaining)),
       });
       if (res.status === 429 || res.status >= 500) {
         lastError = `HTTP ${res.status}`;
-        await sleep(400 * 2 ** attempt);
+        if (attempt + 1 < attempts) await sleep(400 * 2 ** attempt);
         continue;
       }
       if (!res.ok) {
@@ -77,18 +80,18 @@ export async function graphqlQuery<T>(
       const json = (await res.json()) as T & { errors?: Array<{ message?: string }>; data?: unknown };
       if (!json || typeof json !== "object" || json.data === null || typeof json.data !== "object") {
         lastError = "GraphQL response malformed";
-        await sleep(300 * 2 ** attempt);
+        if (attempt + 1 < attempts) await sleep(300 * 2 ** attempt);
         continue;
       }
-      if (json.errors?.length) {
+      if (json.errors?.length && !limits?.allowErrors) {
         lastError = json.errors.map((e) => e.message ?? "GraphQL error").join("; ");
-        await sleep(300 * 2 ** attempt);
+        if (attempt + 1 < attempts) await sleep(300 * 2 ** attempt);
         continue;
       }
       return json;
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
-      await sleep(300 * 2 ** attempt);
+      if (attempt + 1 < attempts) await sleep(300 * 2 ** attempt);
     }
   }
   throw new Error(lastError);

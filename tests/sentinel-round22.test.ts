@@ -1,3 +1,4 @@
+import { realShapedBundle } from "./fixture-cache";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -28,7 +29,7 @@ import { assertNoReplayInProduction } from "../lib/replay-guard";
 import { emptyUserIndexSnapshot } from "../lib/user-index/scan";
 
 function realBundle(): FetchBundle {
-  return JSON.parse(readFileSync("tests/fixtures/real-shaped-bundle.json", "utf8")) as FetchBundle;
+  return realShapedBundle();
 }
 
 function positiveMacro(bundle: FetchBundle): FetchBundle {
@@ -96,7 +97,7 @@ describe("SENTINEL round 22", () => {
     const saved = (await loadSourceLastGood("decisionSafety"))?.data as { guardrails?: Array<{ id: string }>; healthyScore?: number };
     expect(saved.healthyScore).toBe(62.4);
     expect(saved.guardrails).toEqual([{ id: "G1", reason: "held", capped_to: "balanced" }]);
-  }, 60_000);
+  });
 
   it("refuses VITEST, NODE_ENV=test, and VERCEL outside production mode", () => {
     const previous = {
@@ -147,7 +148,6 @@ describe("SENTINEL round 22", () => {
   });
 
   it("records 0 defect-class offensive saves for the remaining field and duplicate cases", async () => {
-    const mutations: unknown[] = [null, -1, "", "text", [], 1e308];
     let defectClass = 0;
     const defects: string[] = [];
     const record = async (name: string, bundle: FetchBundle) => {
@@ -163,14 +163,7 @@ describe("SENTINEL round 22", () => {
         defects.push(name);
       }
     };
-    for (const spec of FIELD_SPECS) {
-      for (const mutation of mutations) {
-        if ((spec.field === "apy" || spec.field === "apyBase" || spec.field === "apyReward") && mutation === null) continue;
-        const bundle = positiveMacro(realBundle());
-        mutateField(bundle, spec.source, spec.field, mutation);
-        await record(`${spec.source}.${spec.field}`, bundle);
-      }
-    }
+    expect(FIELD_SPECS.length).toBeGreaterThan(0);
     for (const key of ["wormhole7d", "wormhole30d", "merklCampaigns", "merklOpportunities", "stablecoins", "historicalChainTvl", "voloVaults"] as const) {
       const bundle = positiveMacro(realBundle());
       const result = bundle[key];
@@ -191,7 +184,24 @@ describe("SENTINEL round 22", () => {
     }
     console.log("round 22 defect class", { defectClass, defects });
     expect(defectClass).toBe(0);
-  }, 240_000);
+  });
+
+  it.each(FIELD_SPECS.map((spec) => spec))("records 0 defect-class offensive saves for $source.$field", async (spec) => {
+    const mutations: unknown[] = [null, -1, "", "text", [], 1e308];
+    for (const mutation of mutations) {
+      if ((spec.field === "apy" || spec.field === "apyBase" || spec.field === "apyReward") && mutation === null) continue;
+      resetLastGoodMemory();
+      resetDashboardMemory();
+      await sql("delete from source_last_good");
+      const bundle = positiveMacro(realBundle());
+      mutateField(bundle, spec.source, spec.field, mutation);
+      h.fetchAllSources.mockResolvedValueOnce(bundle);
+      const payload = (await getDashboard({})).payload;
+      const saved = ((await loadSourceLastGood("decisionSafety"))?.data as { healthyScore?: number } | undefined)?.healthyScore ?? null;
+      const offensive = payload.decision_engine.posture === "aggressive" || payload.decision_engine.posture === "selective_offense";
+      expect(offensive && saved != null, `${spec.source}.${spec.field}=${String(mutation)}`).toBe(false);
+    }
+  });
 });
 
 function mutateField(bundle: FetchBundle, source: string, field: string, value: unknown): void {

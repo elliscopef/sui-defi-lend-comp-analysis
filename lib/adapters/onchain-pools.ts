@@ -1,6 +1,6 @@
 import { graphqlQuery } from "../user-index/graphql";
 import { fetchWithReplay } from "../http-replay";
-import { normalizeCoinType, normalizeSymbol, poolKeyForSymbol, symbolFromCoinType } from "../user-index/symbols";
+import { normalizeCoinType, normalizeSymbol, poolKeyForSymbol } from "../user-index/symbols";
 import {
   currentDebtNative,
   fluidLendingAssetsNative,
@@ -45,29 +45,110 @@ function decimalValue(value: unknown): string | number | null {
   return null;
 }
 
-async function symbolForCoin(coinType: string, decimalsHint?: number | null): Promise<{
+const METADATA_TIMEOUT_MS = 8_000;
+const METADATA_ATTEMPTS = 1;
+// serviceConfig reports maxRichQueries 21. On 2027-01-02 the public endpoint returned every
+// Suilend alias only at batch size 8; size 11 left 13 aliases empty and needed single retries.
+const METADATA_PAYLOAD_LIMIT = 5_000;
+const METADATA_NODE_LIMIT = 300;
+const METADATA_RICH_QUERY_LIMIT = 8;
+
+export interface CoinMetadata {
   symbol: string;
-  decimals: number | null;
-}> {
-  const normalized = normalizeCoinType(coinType) ?? coinType;
-  try {
-    const payload = await graphqlQuery<{
-      data?: { coinMetadata?: { symbol?: string | null; decimals?: number | null } | null };
-    }>(`query($coinType: String!) { coinMetadata(coinType: $coinType) { symbol decimals } }`, {
-      coinType: normalized,
-    });
-    const symbol =
-      normalizeSymbol(payload.data?.coinMetadata?.symbol) ??
-      normalizeSymbol(symbolFromCoinType(normalized)) ??
-      symbolFromCoinType(normalized);
-    return {
-      symbol: poolKeyForSymbol(symbol),
-      decimals: payload.data?.coinMetadata?.decimals ?? decimalsHint ?? null,
-    };
-  } catch {
-    const fallback = normalizeSymbol(symbolFromCoinType(normalized)) ?? symbolFromCoinType(normalized);
-    return { symbol: poolKeyForSymbol(fallback), decimals: decimalsHint ?? null };
+  decimals: number;
+}
+
+function metadataAlias(index: number, coinType: string): string {
+  return `c${index}: coinMetadata(coinType: ${JSON.stringify(coinType)}) { symbol decimals }`;
+}
+
+function metadataChunks(coinTypes: string[]): string[][] {
+  const chunks: string[][] = [];
+  let current: string[] = [];
+  const fits = (coins: string[]) => {
+    const query = `query { ${coins.map((coin, index) => metadataAlias(index, coin)).join(" ")} }`;
+    const nodes = 1 + coins.length * 3;
+    return coins.length <= METADATA_RICH_QUERY_LIMIT && query.length <= METADATA_PAYLOAD_LIMIT && nodes <= METADATA_NODE_LIMIT;
+  };
+  for (const coin of coinTypes) {
+    const next = [...current, coin];
+    if (current.length > 0 && !fits(next)) {
+      chunks.push(current);
+      current = [coin];
+    } else {
+      current = next;
+    }
   }
+  if (current.length) chunks.push(current);
+  return chunks;
+}
+
+async function fetchMetadataChunk(coinTypes: string[]): Promise<Map<string, CoinMetadata>> {
+  const query = `query { ${coinTypes.map((coin, index) => metadataAlias(index, coin)).join(" ")} }`;
+  const payload = await graphqlQuery<{ data?: Record<string, { symbol?: string | null; decimals?: number | null } | null> }>(
+    query,
+    undefined,
+    { attempts: METADATA_ATTEMPTS, timeoutMs: METADATA_TIMEOUT_MS, allowErrors: true },
+  );
+  const out = new Map<string, CoinMetadata>();
+  coinTypes.forEach((coin, index) => {
+    const row = payload.data?.[`c${index}`];
+    const symbol = normalizeSymbol(row?.symbol);
+    const decimals = row?.decimals;
+    if (!symbol || typeof decimals !== "number" || !Number.isFinite(decimals)) return;
+    out.set(coin, { symbol: poolKeyForSymbol(symbol), decimals });
+  });
+  return out;
+}
+
+/** One refresh fetches each unique coin once. Nothing is retained for the next refresh. */
+export async function fetchCoinMetadata(coinTypes: string[]): Promise<Map<string, CoinMetadata>> {
+  const unique = [...new Set(coinTypes.map((coin) => normalizeCoinType(coin) ?? coin).filter(Boolean))];
+  const out = new Map<string, CoinMetadata>();
+  if (unique.length === 0) return out;
+  const { replayEnabled } = await import("../http-replay");
+  if (replayEnabled()) {
+    for (const coin of unique) {
+      const payload = await graphqlQuery<{
+        data?: { coinMetadata?: { symbol?: string | null; decimals?: number | null } | null };
+      }>(`query($coinType: String!) { coinMetadata(coinType: $coinType) { symbol decimals } }`, { coinType: coin }, {
+        attempts: METADATA_ATTEMPTS,
+        timeoutMs: METADATA_TIMEOUT_MS,
+      });
+      const symbol = normalizeSymbol(payload.data?.coinMetadata?.symbol);
+      const decimals = payload.data?.coinMetadata?.decimals;
+      if (!symbol || typeof decimals !== "number" || !Number.isFinite(decimals)) {
+        throw new Error(`coin metadata missing for ${coin}`);
+      }
+      out.set(coin, { symbol: poolKeyForSymbol(symbol), decimals });
+    }
+    return out;
+  }
+  const chunks = metadataChunks(unique);
+  for (let i = 0; i < chunks.length; i += 2) {
+    const wave = await Promise.all(chunks.slice(i, i + 2).map((chunk) => fetchMetadataChunk(chunk)));
+    for (const rows of wave) {
+      for (const [coin, meta] of rows) out.set(coin, meta);
+    }
+  }
+  const missing = unique.filter((coin) => !out.has(coin));
+  for (let i = 0; i < missing.length; i += 2) {
+    const wave = await Promise.all(missing.slice(i, i + 2).map((coin) => fetchMetadataChunk([coin])));
+    for (const rows of wave) {
+      for (const [found, meta] of rows) out.set(found, meta);
+    }
+  }
+  for (const coin of unique) {
+    if (!out.has(coin)) throw new Error(`coin metadata missing for ${coin}`);
+  }
+  return out;
+}
+
+function requireMetadata(table: Map<string, CoinMetadata>, coinType: string): CoinMetadata {
+  const normalized = normalizeCoinType(coinType) ?? coinType;
+  const meta = table.get(normalized);
+  if (!meta) throw new Error(`coin metadata missing for ${normalized}`);
+  return meta;
 }
 
 async function fetchObjectJson(address: string): Promise<Record<string, unknown> | null> {
@@ -80,8 +161,7 @@ async function fetchObjectJson(address: string): Promise<Record<string, unknown>
   return payload.data?.object?.asMoveObject?.contents?.json ?? null;
 }
 
-async function fetchSuilendPools(): Promise<OnchainPoolLiquidity[]> {
-  const json = await fetchObjectJson(SUILEND_MARKET);
+function buildSuilendPools(json: Record<string, unknown> | null, metadata: Map<string, CoinMetadata>): OnchainPoolLiquidity[] {
   const reserves = Array.isArray(json?.reserves) ? json.reserves : [];
   const out: OnchainPoolLiquidity[] = [];
   for (const row of reserves) {
@@ -94,13 +174,13 @@ async function fetchSuilendPools(): Promise<OnchainPoolLiquidity[]> {
           ? String(asRecord(rec.coin_type)?.name)
           : null;
     if (!coinRaw) throw new Error("Suilend reserve is missing coin_type");
-    const decimals = requireFiniteNumber(
+    requireFiniteNumber(
       typeof rec.mint_decimals === "string" || typeof rec.mint_decimals === "number"
         ? rec.mint_decimals
         : null,
       "Suilend mint_decimals",
     );
-    const meta = await symbolForCoin(coinRaw, decimals);
+    const meta = requireMetadata(metadata, coinRaw);
     requireFiniteNumber(rec.available_amount, "Suilend available_amount");
     requireFiniteNumber(decimalValue(rec.borrowed_amount), "Suilend borrowed_amount");
     const available = scaleByDecimals(rec.available_amount as string, meta.decimals);
@@ -122,7 +202,9 @@ async function fetchSuilendPools(): Promise<OnchainPoolLiquidity[]> {
   return out;
 }
 
-async function fetchCurrentPools(): Promise<OnchainPoolLiquidity[]> {
+type CurrentReserveNode = { name?: { json?: unknown }; value?: { json?: Record<string, unknown> } };
+
+async function loadCurrentReserveNodes(): Promise<CurrentReserveNode[]> {
   const market = await fetchObjectJson(CURRENT_MARKET);
   const reserves = asRecord(market?.reserves);
   const table = asRecord(reserves?.table);
@@ -181,13 +263,16 @@ async function fetchCurrentPools(): Promise<OnchainPoolLiquidity[]> {
       ? page.data.address.dynamicFields.pageInfo.endCursor ?? null
       : null;
   }
+  return nodes;
+}
 
+function buildCurrentPools(nodes: CurrentReserveNode[], metadata: Map<string, CoinMetadata>): OnchainPoolLiquidity[] {
   const out: OnchainPoolLiquidity[] = [];
   for (const node of nodes) {
     const coinType = typeof node.name?.json === "string" ? node.name.json : null;
     const json = node.value?.json ?? null;
     if (!coinType || !json) throw new Error("Current reserve is malformed");
-    const meta = await symbolForCoin(coinType);
+    const meta = requireMetadata(metadata, coinType);
     requireFiniteNumber(json.total_supply, "Current total_supply");
     requireFiniteNumber(json.cash, "Current cash");
     requireFiniteNumber(decimalValue(json.debt), "Current debt");
@@ -246,21 +331,47 @@ export async function fetchOnchainPoolLiquidity(): Promise<{
 }> {
   const errors: string[] = [];
   const pools: OnchainPoolLiquidity[] = [];
-  const tasks: Array<Promise<OnchainPoolLiquidity[]>> = [
-    fetchSuilendPools().catch((err: unknown) => {
-      errors.push(`Suilend reserves: ${err instanceof Error ? err.message : String(err)}`);
-      return [];
-    }),
-    fetchCurrentPools().catch((err: unknown) => {
-      errors.push(`Current reserves: ${err instanceof Error ? err.message : String(err)}`);
-      return [];
-    }),
+  let metadata = new Map<string, CoinMetadata>();
+  let suilendJson: Record<string, unknown> | null = null;
+  let currentNodes: CurrentReserveNode[] = [];
+  try {
+    [suilendJson, currentNodes] = await Promise.all([fetchObjectJson(SUILEND_MARKET), loadCurrentReserveNodes()]);
+    const coins: string[] = [];
+    for (const row of Array.isArray(suilendJson?.reserves) ? suilendJson.reserves : []) {
+      const rec = asRecord(row);
+      const coinRaw =
+        typeof rec?.coin_type === "string"
+          ? rec.coin_type
+          : typeof asRecord(rec?.coin_type)?.name === "string"
+            ? String(asRecord(rec?.coin_type)?.name)
+            : null;
+      if (coinRaw) coins.push(coinRaw);
+    }
+    for (const node of currentNodes) {
+      if (typeof node.name?.json === "string") coins.push(node.name.json);
+    }
+    metadata = await fetchCoinMetadata(coins);
+  } catch (err) {
+    errors.push(`Coin metadata: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const groups = await Promise.all([
+    Promise.resolve()
+      .then(() => buildSuilendPools(suilendJson, metadata))
+      .catch((err: unknown) => {
+        errors.push(`Suilend reserves: ${err instanceof Error ? err.message : String(err)}`);
+        return [];
+      }),
+    Promise.resolve()
+      .then(() => buildCurrentPools(currentNodes, metadata))
+      .catch((err: unknown) => {
+        errors.push(`Current reserves: ${err instanceof Error ? err.message : String(err)}`);
+        return [];
+      }),
     fetchFluidPools().catch((err: unknown) => {
       errors.push(`Fluid reserves: ${err instanceof Error ? err.message : String(err)}`);
       return [];
     }),
-  ];
-  const groups = await Promise.all(tasks);
+  ]);
   for (const group of groups) pools.push(...group);
   for (const protocol of ["suilend", "current", "fluid"] as const) {
     if (!pools.some((pool) => pool.protocol_id === protocol)) {

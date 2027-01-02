@@ -6,10 +6,13 @@ const databaseUrl = process.env.DATABASE_URL?.trim() ?? "";
 const published = (process.env.CURSOR_APP_ID?.trim() ?? "") !== "";
 const cache = globalThis as unknown as { dbPool?: pg.Pool; dbLocal?: Promise<PGlite> };
 
+let txQuery: ((text: string, params: unknown[]) => Promise<unknown[]>) | null = null;
+
 export async function sql<T = Record<string, unknown>>(
   text: string,
   params: unknown[] = [],
 ): Promise<T[]> {
+  if (txQuery) return (await txQuery(text, params)) as T[];
   if (databaseUrl !== "") {
     try {
       cache.dbPool ??= new pg.Pool({ connectionString: databaseUrl, max: 5 });
@@ -74,10 +77,53 @@ export function storeDurability(): {
   return { durable: true, kind: "pglite-file" };
 }
 
-export async function resetLocalDbForTests(): Promise<void> {
-  if (cache.dbLocal) {
-    const db = await cache.dbLocal;
-    await db.close().catch(() => undefined);
-    cache.dbLocal = undefined;
+export async function withSqlTransaction<T>(fn: () => Promise<T>): Promise<T> {
+  if (txQuery) return fn();
+  if (databaseUrl !== "") {
+    cache.dbPool ??= new pg.Pool({ connectionString: databaseUrl, max: 5 });
+    const client = await cache.dbPool.connect();
+    try {
+      await client.query("begin");
+      txQuery = async (text, params) => (await client.query(text, params)).rows;
+      const result = await fn();
+      await client.query("commit");
+      return result;
+    } catch (error) {
+      await client.query("rollback").catch(() => undefined);
+      throw error;
+    } finally {
+      txQuery = null;
+      client.release();
+    }
   }
+  cache.dbLocal ??= startLocal().catch((error: unknown) => {
+    cache.dbLocal = undefined;
+    throw error;
+  });
+  const db = await cache.dbLocal;
+  await db.exec("begin");
+  txQuery = async (text, params) => (await db.query(text, params)).rows;
+  try {
+    const result = await fn();
+    await db.exec("commit");
+    return result;
+  } catch (error) {
+    await db.exec("rollback").catch(() => undefined);
+    throw error;
+  } finally {
+    txQuery = null;
+  }
+}
+
+export async function resetLocalDbForTests(): Promise<void> {
+  if ((process.env.DATABASE_URL?.trim() ?? "") !== "") {
+    await sql("delete from source_last_good");
+    return;
+  }
+  cache.dbLocal ??= startLocal().catch((error: unknown) => {
+    cache.dbLocal = undefined;
+    throw error;
+  });
+  const db = await cache.dbLocal;
+  await db.exec("truncate table source_last_good");
 }

@@ -19,6 +19,9 @@ import { parseFiniteNumber } from "./finite";
 import type { FetchResult } from "./http";
 import { storeDurability } from "./db";
 import {
+  abortRefreshWrites,
+  beginRefreshWrites,
+  commitRefreshWrites,
   loadSourceLastGood,
   persistSuccessfulSources,
   restoreFailedSources,
@@ -690,6 +693,38 @@ export function corePoolMissingWarnings(state: RequiredAbsenceState): string[] {
 }
 
 async function buildFreshPayload(trigger: "manual" | "auto" | "initial"): Promise<DashboardPayload> {
+  const previousDecision = decisionMemory;
+  const previousDecisionMode = decisionMemoryMode;
+  const previousAbsence = memoryAbsence;
+  const previousAbsenceMode = memoryAbsenceMode;
+  const previousCache = cache;
+  beginRefreshWrites();
+  let built: DashboardPayload | null = null;
+  try {
+    built = await buildFreshPayloadUncommitted(trigger);
+    await commitRefreshWrites();
+    return built;
+  } catch (error) {
+    abortRefreshWrites();
+    decisionMemory = previousDecision;
+    decisionMemoryMode = previousDecisionMode;
+    memoryAbsence = previousAbsence;
+    memoryAbsenceMode = previousAbsenceMode;
+    cache = previousCache;
+    if (!built) throw error;
+    return attachStoreHealth(
+      {
+        ...built,
+        overallStatus: "partial",
+        decision_engine: { ...built.decision_engine, confidence: "degraded" },
+      },
+      "degraded",
+      null,
+    );
+  }
+}
+
+async function buildFreshPayloadUncommitted(trigger: "manual" | "auto" | "initial"): Promise<DashboardPayload> {
   const rawFetched = await fetchAllSources();
   const aged = await trackRequiredAbsence(rawFetched, await loadRequiredAbsence());
   const freshPriceCoins =
@@ -914,7 +949,6 @@ export async function getDashboard(opts: {
   refresh?: boolean;
   trigger?: "manual" | "auto" | "initial";
 }): Promise<{ payload: DashboardPayload; cooldown: boolean; cooldownRemainingMs: number }> {
-  ensureUserIndexStarted();
   assertNoReplayInProduction();
   syncSourceMode();
   logStartupEnv();
@@ -961,5 +995,6 @@ export async function getDashboard(opts: {
   });
   if (refresh) lastManualAt = Date.now();
   const payload = clampDisplayPayload(applyUserIndex(await inflight));
+  ensureUserIndexStarted();
   return { payload, cooldown: false, cooldownRemainingMs: 0 };
 }

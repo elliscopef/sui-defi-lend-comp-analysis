@@ -5,8 +5,7 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["tests/**/*.test.ts", "tests/**/*.test.tsx"],
-    testTimeout: 90_000,
-    hookTimeout: 60_000,
+    globalSetup: ["tests/global-setup.ts"],
   },
   esbuild: {
     jsx: "automatic",

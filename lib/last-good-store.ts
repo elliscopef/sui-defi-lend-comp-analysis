@@ -1,4 +1,4 @@
-import { sql } from "./db";
+import { sql, withSqlTransaction } from "./db";
 import type { FetchResult } from "./http";
 import { currentSourceMode, onSourceModeChange, syncSourceMode, type SourceMode } from "./source-mode";
 
@@ -8,7 +8,17 @@ export interface LastGoodRecord {
   sourceMode: SourceMode;
 }
 
+interface PendingWrite {
+  data: unknown;
+  fetchedAt: string;
+  serialized: string;
+  sourceMode: SourceMode;
+}
+
 const memory = new Map<string, LastGoodRecord>();
+const committedFingerprints = new Map<string, string>();
+let refreshBuffer: Map<string, PendingWrite> | null = null;
+let failNextCommit = false;
 
 onSourceModeChange(() => {
   for (const [key, record] of memory) {
@@ -18,25 +28,96 @@ onSourceModeChange(() => {
 
 export function resetLastGoodMemory(): void {
   memory.clear();
+  committedFingerprints.clear();
+  refreshBuffer = null;
+}
+
+export function failNextLastGoodCommitForTests(): void {
+  if (process.env.VITEST !== "true") throw new Error("commit failure injection is test-only");
+  failNextCommit = true;
+}
+
+export function beginRefreshWrites(): void {
+  refreshBuffer = new Map();
+}
+
+export function abortRefreshWrites(): void {
+  refreshBuffer = null;
+}
+
+async function commitRows(rows: Array<[string, PendingWrite]>): Promise<void> {
+  if (failNextCommit) {
+    failNextCommit = false;
+    throw new Error("injected last-good commit failure");
+  }
+  if (rows.length === 0) return;
+  await withSqlTransaction(async () => {
+    for (const [key, row] of rows) {
+      await sql(
+        `insert into source_last_good (source_key, payload, fetched_at, updated_at)
+         values ($1, $2::jsonb, $3::timestamptz, now())
+         on conflict (source_key) do update
+           set payload = excluded.payload,
+               fetched_at = excluded.fetched_at,
+               updated_at = now()`,
+        [key, row.serialized, row.fetchedAt],
+      );
+    }
+  });
+}
+
+function rememberCommitted(key: string, row: PendingWrite): void {
+  memory.set(key, { data: row.data, fetchedAt: row.fetchedAt, sourceMode: row.sourceMode });
+  committedFingerprints.set(key, row.serialized);
+}
+
+export async function commitRefreshWrites(): Promise<void> {
+  const buffer = refreshBuffer;
+  refreshBuffer = null;
+  if (!buffer || buffer.size === 0) return;
+  const rows = [...buffer.entries()].filter(([key, row]) => {
+    const previous = memory.get(key);
+    if (previous && previous.sourceMode === row.sourceMode && previous.data === row.data) return false;
+    return committedFingerprints.get(key) !== row.serialized;
+  });
+  await commitRows(rows);
+  for (const [key, row] of buffer.entries()) rememberCommitted(key, row);
 }
 
 export async function saveSourceLastGood(key: string, data: unknown, fetchedAt: string): Promise<void> {
   const mode = syncSourceMode();
-  memory.set(key, { data, fetchedAt, sourceMode: mode });
-  if (mode === "replay") return;
-  await sql(
-    `insert into source_last_good (source_key, payload, fetched_at, updated_at)
-     values ($1, $2::jsonb, $3::timestamptz, now())
-     on conflict (source_key) do update
-       set payload = excluded.payload,
-           fetched_at = excluded.fetched_at,
-           updated_at = now()`,
-    [key, JSON.stringify(data), fetchedAt],
-  );
+  const serialized = JSON.stringify(data);
+  if (mode === "replay") {
+    memory.set(key, { data, fetchedAt, sourceMode: mode });
+    return;
+  }
+  const pending: PendingWrite = { data, fetchedAt, serialized, sourceMode: mode };
+  if (refreshBuffer) {
+    refreshBuffer.set(key, pending);
+    return;
+  }
+  const previous = memory.get(key);
+  if (
+    (previous && previous.sourceMode === mode && previous.data === data) ||
+    committedFingerprints.get(key) === serialized
+  ) {
+    memory.set(key, { data, fetchedAt, sourceMode: mode });
+    return;
+  }
+  await commitRows([[key, pending]]);
+  rememberCommitted(key, pending);
+}
+
+export function committedFingerprint(key: string): string | null {
+  return committedFingerprints.get(key) ?? null;
 }
 
 export async function loadSourceLastGood(key: string): Promise<LastGoodRecord | null> {
   const mode = syncSourceMode();
+  const pending = refreshBuffer?.get(key);
+  if (pending && pending.sourceMode === mode) {
+    return { data: pending.data, fetchedAt: pending.fetchedAt, sourceMode: pending.sourceMode };
+  }
   const cached = memory.get(key);
   if (cached) {
     if (mode === "live" && cached.sourceMode === "replay") return null;
@@ -56,6 +137,7 @@ export async function loadSourceLastGood(key: string): Promise<LastGoodRecord | 
     sourceMode: "live",
   };
   memory.set(key, record);
+  committedFingerprints.set(key, JSON.stringify(row.payload));
   return record;
 }
 
