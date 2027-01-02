@@ -45,11 +45,27 @@ function decimalValue(value: unknown): string | number | null {
   return null;
 }
 
+const coinMetadataCache = new Map<string, Promise<{ symbol: string; decimals: number | null }>>();
+
 async function symbolForCoin(coinType: string, decimalsHint?: number | null): Promise<{
   symbol: string;
   decimals: number | null;
 }> {
   const normalized = normalizeCoinType(coinType) ?? coinType;
+  const cached = coinMetadataCache.get(normalized);
+  if (cached) {
+    const meta = await cached;
+    return { symbol: meta.symbol, decimals: meta.decimals ?? decimalsHint ?? null };
+  }
+  const pending = lookupCoinMetadata(normalized, decimalsHint);
+  coinMetadataCache.set(normalized, pending);
+  return pending;
+}
+
+async function lookupCoinMetadata(normalized: string, decimalsHint?: number | null): Promise<{
+  symbol: string;
+  decimals: number | null;
+}> {
   try {
     const payload = await graphqlQuery<{
       data?: { coinMetadata?: { symbol?: string | null; decimals?: number | null } | null };
@@ -83,10 +99,9 @@ async function fetchObjectJson(address: string): Promise<Record<string, unknown>
 async function fetchSuilendPools(): Promise<OnchainPoolLiquidity[]> {
   const json = await fetchObjectJson(SUILEND_MARKET);
   const reserves = Array.isArray(json?.reserves) ? json.reserves : [];
-  const out: OnchainPoolLiquidity[] = [];
-  for (const row of reserves) {
+  const parsed = reserves.map((row) => {
     const rec = asRecord(row);
-    if (!rec) continue;
+    if (!rec) return null;
     const coinRaw =
       typeof rec.coin_type === "string"
         ? rec.coin_type
@@ -100,6 +115,13 @@ async function fetchSuilendPools(): Promise<OnchainPoolLiquidity[]> {
         : null,
       "Suilend mint_decimals",
     );
+    return { rec, coinRaw, decimals };
+  });
+  await Promise.all(parsed.map((row) => (row ? symbolForCoin(row.coinRaw, row.decimals) : null)));
+  const out: OnchainPoolLiquidity[] = [];
+  for (const row of parsed) {
+    if (!row) continue;
+    const { rec, coinRaw, decimals } = row;
     const meta = await symbolForCoin(coinRaw, decimals);
     requireFiniteNumber(rec.available_amount, "Suilend available_amount");
     requireFiniteNumber(decimalValue(rec.borrowed_amount), "Suilend borrowed_amount");
@@ -182,6 +204,12 @@ async function fetchCurrentPools(): Promise<OnchainPoolLiquidity[]> {
       : null;
   }
 
+  await Promise.all(
+    nodes.map((node) => {
+      const coinType = typeof node.name?.json === "string" ? node.name.json : null;
+      return coinType ? symbolForCoin(coinType) : null;
+    }),
+  );
   const out: OnchainPoolLiquidity[] = [];
   for (const node of nodes) {
     const coinType = typeof node.name?.json === "string" ? node.name.json : null;

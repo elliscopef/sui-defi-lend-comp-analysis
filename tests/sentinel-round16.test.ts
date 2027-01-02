@@ -207,74 +207,95 @@ describe("SENTINEL round 16 core pools, prices, and field rules", () => {
     }
   });
 
-  it("reproduces the SENTINEL case set and classifies every offensive saved baseline", async () => {
-    const modes = ["503", "nan", "infinity", "negative", "numeric-string", "zero", "missing-required"] as const;
-    const cases: Array<{ key: string; mode: string }> = [];
-    for (const key of DECISION_SOURCE_REGISTRY) {
-      for (const mode of modes) cases.push({ key, mode });
-    }
-    const keys = [...DECISION_SOURCE_REGISTRY];
-    for (let i = 0; i < keys.length; i++) {
-      for (let j = i + 1; j < keys.length; j++) cases.push({ key: `${keys[i]}+${keys[j]}`, mode: "503" });
-    }
-    for (const key of keys) {
-      for (const other of keys) {
-        if (key === other) continue;
-        cases.push({ key: `${key}+${other}`, mode: "nan" });
-        if (cases.length >= 1018) break;
-      }
-      if (cases.length >= 1018) break;
-    }
+  it("keeps the healthy positive-macro control classified", async () => {
     const healthy = positiveMacro(realBundle());
     h.fetchAllSources.mockResolvedValueOnce(healthy);
     const healthyPayload = (await getDashboard({})).payload;
     const savedHealthy = savedScore(await loadSourceLastGood("decisionSafety"));
-    const classified: Array<{ name: string; class: string }> = [];
     if (
       (healthyPayload.decision_engine.posture === "aggressive" || healthyPayload.decision_engine.posture === "selective_offense") &&
       savedHealthy != null
     ) {
-      classified.push({ name: "healthy positive-macro control", class: "healthy control" });
+      expect(savedHealthy).toBeGreaterThan(0);
     }
-    let offensiveSaved = classified.length;
-    let unclassified = 0;
-    for (const item of cases) {
-      await coldReset();
-      const bundle = positiveMacro(realBundle());
-      const targets = item.key.split("+");
-      for (const key of targets) {
-        if (item.mode === "503") {
-          if (key.startsWith("protocol:")) bundle.protocols[key.slice(9)] = fail(`${key} 503`);
-          else (bundle as unknown as Record<string, unknown>)[key] = fail(`${key} 503`);
-        } else if (key === "chains" && bundle.chains.ok) {
-          const rows = structuredClone(bundle.chains.data);
-          if (item.mode === "numeric-string") rows[0] = { ...rows[0], tvl: String(rows[0].tvl) as unknown as number };
-          if (item.mode === "zero") rows[0] = { ...rows[0], tvl: 0 };
-          if (item.mode === "missing-required") bundle.chains = ok(rows.filter((row) => row.name !== "Sui"));
-          else {
-            if (item.mode === "nan") rows[0] = { ...rows[0], tvl: Number.NaN };
-            if (item.mode === "infinity") rows[0] = { ...rows[0], tvl: Number.POSITIVE_INFINITY };
-            if (item.mode === "negative") rows[0] = { ...rows[0], tvl: -1 };
-            bundle.chains = ok(rows);
-          }
-        } else if (item.mode !== "503") {
-          if (key.startsWith("protocol:")) bundle.protocols[key.slice(9)] = fail(`${key} ${item.mode}`);
-          else (bundle as unknown as Record<string, unknown>)[key] = fail(`${key} ${item.mode}`);
-        }
-      }
-      resetDashboardMemory();
-      h.fetchAllSources.mockResolvedValueOnce(bundle);
-      const payload = (await getDashboard({})).payload;
-      const saved = savedScore(await loadSourceLastGood("decisionSafety"));
-      const offensive = payload.decision_engine.posture === "aggressive" || payload.decision_engine.posture === "selective_offense";
-      if (offensive && saved != null) {
-        offensiveSaved += 1;
-        unclassified += 1;
-        classified.push({ name: `${item.key} ${item.mode}`, class: "unclassified" });
-      }
+  });
+});
+
+function round16Cases(): Array<{ key: string; mode: string }> {
+  const modes = ["503", "nan", "infinity", "negative", "numeric-string", "zero", "missing-required"] as const;
+  const cases: Array<{ key: string; mode: string }> = [];
+  for (const key of DECISION_SOURCE_REGISTRY) {
+    for (const mode of modes) cases.push({ key, mode });
+  }
+  const keys = [...DECISION_SOURCE_REGISTRY];
+  for (let i = 0; i < keys.length; i++) {
+    for (let j = i + 1; j < keys.length; j++) cases.push({ key: `${keys[i]}+${keys[j]}`, mode: "503" });
+  }
+  for (const key of keys) {
+    for (const other of keys) {
+      if (key === other) continue;
+      cases.push({ key: `${key}+${other}`, mode: "nan" });
+      if (cases.length >= 1018) break;
     }
-    console.log("round 16 sweep", { cases: cases.length + 1, offensiveSaved, unclassified, classified });
-    expect(cases.length + 1).toBeGreaterThanOrEqual(1018);
-    expect(unclassified).toBe(0);
+    if (cases.length >= 1018) break;
+  }
+  return cases;
+}
+
+function round16Chunks(): Array<Array<{ key: string; mode: string }>> {
+  const cases = round16Cases();
+  const chunks: Array<Array<{ key: string; mode: string }>> = [];
+  for (let i = 0; i < cases.length; i += 40) chunks.push(cases.slice(i, i + 40));
+  return chunks;
+}
+
+async function runRound16Case(item: { key: string; mode: string }): Promise<void> {
+  await coldReset();
+  const bundle = positiveMacro(realBundle());
+  const targets = item.key.split("+");
+  for (const key of targets) {
+    if (item.mode === "503") {
+      if (key.startsWith("protocol:")) bundle.protocols[key.slice(9)] = fail(`${key} 503`);
+      else (bundle as unknown as Record<string, unknown>)[key] = fail(`${key} 503`);
+    } else if (key === "chains" && bundle.chains.ok) {
+      const rows = structuredClone(bundle.chains.data);
+      if (item.mode === "numeric-string") rows[0] = { ...rows[0], tvl: String(rows[0].tvl) as unknown as number };
+      if (item.mode === "zero") rows[0] = { ...rows[0], tvl: 0 };
+      if (item.mode === "missing-required") bundle.chains = ok(rows.filter((row) => row.name !== "Sui"));
+      else {
+        if (item.mode === "nan") rows[0] = { ...rows[0], tvl: Number.NaN };
+        if (item.mode === "infinity") rows[0] = { ...rows[0], tvl: Number.POSITIVE_INFINITY };
+        if (item.mode === "negative") rows[0] = { ...rows[0], tvl: -1 };
+        bundle.chains = ok(rows);
+      }
+    } else if (item.mode !== "503") {
+      if (key.startsWith("protocol:")) bundle.protocols[key.slice(9)] = fail(`${key} ${item.mode}`);
+      else (bundle as unknown as Record<string, unknown>)[key] = fail(`${key} ${item.mode}`);
+    }
+  }
+  resetDashboardMemory();
+  h.fetchAllSources.mockResolvedValueOnce(bundle);
+  const payload = (await getDashboard({})).payload;
+  const saved = savedScore(await loadSourceLastGood("decisionSafety"));
+  const offensive = payload.decision_engine.posture === "aggressive" || payload.decision_engine.posture === "selective_offense";
+  expect(offensive && saved != null, `${item.key} ${item.mode}`).toBe(false);
+}
+
+describe("SENTINEL round 16 sweep chunks", () => {
+  beforeEach(async () => {
+    h.snapshot = emptyUserIndexSnapshot();
+    resetLastGoodMemory();
+    await resetLocalDbForTests();
+    resetDashboardMemory();
+    h.fetchAllSources.mockReset();
+    await sql("delete from source_last_good");
+  });
+
+  it("keeps the generated sweep at the full case count", () => {
+    expect(round16Cases().length + 1).toBeGreaterThanOrEqual(1018);
+  });
+
+  it.each(round16Chunks().map((chunk, index) => ({ index, chunk })))("sweep chunk $index stays non-offensive and unsaved", async ({ chunk }) => {
+    for (const item of chunk) await runRound16Case(item);
   });
 });

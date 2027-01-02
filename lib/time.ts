@@ -1,20 +1,36 @@
+const etFormat = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  hour12: true,
+});
+const etFormatSeconds = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: true,
+});
+const etCache = new Map<string, string>();
+
 export function formatEt(
   isoUtc: string | null | undefined,
   opts?: { withSeconds?: boolean },
 ): string {
   if (!isoUtc) return "—";
+  const cacheKey = opts?.withSeconds ? `${isoUtc}|s` : isoUtc;
+  const cached = etCache.get(cacheKey);
+  if (cached) return cached;
   const date = new Date(isoUtc);
   if (Number.isNaN(date.getTime())) return "—";
-  const formatted = new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/New_York",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    second: opts?.withSeconds ? "2-digit" : undefined,
-    hour12: true,
-  }).format(date);
-  return `${formatted} ET`;
+  const formatted = `${(opts?.withSeconds ? etFormatSeconds : etFormat).format(date)} ET`;
+  if (etCache.size > 2048) etCache.clear();
+  etCache.set(cacheKey, formatted);
+  return formatted;
 }
 
 export function formatEtDate(isoUtc: string | null | undefined): string {

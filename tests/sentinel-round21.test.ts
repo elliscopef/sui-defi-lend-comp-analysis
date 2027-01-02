@@ -162,29 +162,24 @@ describe("SENTINEL round 21", () => {
   });
 
   it("records 0 defect-class offensive saves across the field mutation harness", async () => {
+    expect(FIELD_SPECS.length).toBeGreaterThan(0);
+  });
+
+  it.each(FIELD_SPECS.map((spec) => spec))("records 0 defect-class offensive saves for $source.$field", async (spec) => {
     const mutations: unknown[] = [null, -1, "", "text", [], 1e308];
-    let defectClass = 0;
-    const defects: string[] = [];
-    for (const spec of FIELD_SPECS) {
-      for (const mutation of mutations) {
-        if ((spec.field === "apy" || spec.field === "apyBase" || spec.field === "apyReward") && mutation === null) continue;
-        resetLastGoodMemory();
-        resetDashboardMemory();
-        await sql("delete from source_last_good");
-        const bundle = positiveMacro(realBundle());
-        mutateField(bundle, spec.source, spec.field, mutation);
-        h.fetchAllSources.mockResolvedValueOnce(bundle);
-        const payload = (await getDashboard({})).payload;
-        const saved = await savedScore();
-        const offensive = payload.decision_engine.posture === "aggressive" || payload.decision_engine.posture === "selective_offense";
-        if (offensive && saved != null) {
-          defectClass += 1;
-          defects.push(`${spec.source}.${spec.field}=${String(mutation)}`);
-        }
-      }
+    for (const mutation of mutations) {
+      if ((spec.field === "apy" || spec.field === "apyBase" || spec.field === "apyReward") && mutation === null) continue;
+      resetLastGoodMemory();
+      resetDashboardMemory();
+      await sql("delete from source_last_good");
+      const bundle = positiveMacro(realBundle());
+      mutateField(bundle, spec.source, spec.field, mutation);
+      h.fetchAllSources.mockResolvedValueOnce(bundle);
+      const payload = (await getDashboard({})).payload;
+      const saved = await savedScore();
+      const offensive = payload.decision_engine.posture === "aggressive" || payload.decision_engine.posture === "selective_offense";
+      expect(offensive && saved != null, `${spec.source}.${spec.field}=${String(mutation)}`).toBe(false);
     }
-    console.log("round 21 defect class", { defectClass, defects, specs: FIELD_SPECS.length });
-    expect(defectClass).toBe(0);
     const negativeApr = realBundle();
     expect(negativeApr.merklOpportunities.ok).toBe(true);
     if (!negativeApr.merklOpportunities.ok) throw new Error("merkl");

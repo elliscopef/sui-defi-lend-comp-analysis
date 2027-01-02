@@ -1,4 +1,4 @@
-import { fetchWithReplay } from "./http-replay";
+import { fetchWithReplay, replayEnabled, replayJson } from "./http-replay";
 
 export interface FetchOk<T> {
   ok: true;
@@ -33,6 +33,23 @@ export async function fetchJson<T>(
 ): Promise<FetchResult<T>> {
   const started = Date.now();
   try {
+    if (replayEnabled()) {
+      const hit = replayJson(url, init);
+      const latencyMs = Date.now() - started;
+      if (hit.status < 200 || hit.status >= 300) {
+        return { ok: false, error: `HTTP ${hit.status}`, latencyMs, status: hit.status };
+      }
+      const data = hit.data as T & { errors?: Array<{ message?: string }> };
+      if (data && typeof data === "object" && Array.isArray(data.errors) && data.errors.length) {
+        return {
+          ok: false,
+          error: data.errors.map((e) => e.message ?? "GraphQL error").join("; "),
+          latencyMs,
+          status: hit.status,
+        };
+      }
+      return { ok: true, data, latencyMs, status: hit.status };
+    }
     const res = await fetchWithReplay(url, {
       ...init,
       headers: { ...DEFAULT_HEADERS, ...(init?.headers ?? {}) },

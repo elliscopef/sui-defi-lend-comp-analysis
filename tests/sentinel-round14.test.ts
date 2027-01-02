@@ -455,9 +455,39 @@ describe("SENTINEL round 14 strict-by-default validation", () => {
         cases.push([{ key, mode }]);
       }
     }
-    let offensiveCount = 0;
-    let savedWhileDegraded = 0;
-    for (const failed of cases) {
+    expect(cases.length).toBeGreaterThan(0);
+  });
+});
+
+function round14Cases(): Array<Array<{ key: string; mode: string }>> {
+  const keys = [...DECISION_SOURCE_REGISTRY];
+  const cases: Array<Array<{ key: string; mode: string }>> = [];
+  for (const key of keys) {
+    for (const mode of ["503", "nan", "infinity", "negative", "above-bound", "conflicting-duplicate", "missing-required"]) {
+      cases.push([{ key, mode }]);
+    }
+  }
+  return cases;
+}
+
+const round14Chunks: Array<Array<Array<{ key: string; mode: string }>>> = [];
+{
+  const cases = round14Cases();
+  for (let i = 0; i < cases.length; i += 40) round14Chunks.push(cases.slice(i, i + 40));
+}
+
+describe("SENTINEL round 14 sweep chunks", () => {
+  beforeEach(async () => {
+    h.snapshot = emptyUserIndexSnapshot();
+    resetLastGoodMemory();
+    await resetLocalDbForTests();
+    resetDashboardMemory();
+    h.fetchAllSources.mockReset();
+    await sql("delete from source_last_good");
+  });
+
+  it.each(round14Chunks.map((chunk, index) => ({ index, chunk })))("strict sweep chunk $index stays non-offensive", async ({ chunk }) => {
+    for (const failed of chunk) {
       const bundle = positiveMacro(realBundle());
       for (const item of failed) {
         if (item.mode === "503") setSource(bundle, item.key, fail(`${item.key} 503`));
@@ -465,11 +495,8 @@ describe("SENTINEL round 14 strict-by-default validation", () => {
         else applyPropertyMode(bundle, item.key, item.mode as (typeof PROPERTY_MODES)[number]);
       }
       const { payload, saved } = await runCold(bundle);
-      if (offensive(payload)) offensiveCount += 1;
-      if (saved != null && (payload.overallStatus !== "ok" || payload.decision_engine.confidence === "degraded")) savedWhileDegraded += 1;
+      expect(offensive(payload)).toBe(false);
+      if (saved != null) expect(payload.overallStatus === "ok" && payload.decision_engine.confidence !== "degraded").toBe(true);
     }
-    console.log("round 14 sweep", { cases: cases.length, offensive: offensiveCount, savedWhileDegraded });
-    expect(offensiveCount).toBe(0);
-    expect(savedWhileDegraded).toBe(0);
   });
 });

@@ -133,8 +133,19 @@ describe("SENTINEL round 11 source registry", () => {
     for (let i = 0; i < keys.length; i++) {
       for (let j = i + 1; j < keys.length; j++) cases.push([keys[i], keys[j]]);
     }
-    let offensive = 0;
-    for (const failed of cases) {
+    expect(cases.length).toBeGreaterThan(0);
+  });
+
+  const sweepKeys = [...DECISION_SOURCE_REGISTRY];
+  const sweepCases: string[][] = sweepKeys.map((key) => [key]);
+  for (let i = 0; i < sweepKeys.length; i++) {
+    for (let j = i + 1; j < sweepKeys.length; j++) sweepCases.push([sweepKeys[i], sweepKeys[j]]);
+  }
+  const sweepChunks: string[][][] = [];
+  for (let i = 0; i < sweepCases.length; i += 40) sweepChunks.push(sweepCases.slice(i, i + 40));
+
+  it.each(sweepChunks.map((chunk, index) => ({ index, chunk })))("no-baseline sweep chunk $index has no offensive outcome", async ({ chunk }) => {
+    for (const failed of chunk) {
       resetLastGoodMemory();
       resetDashboardMemory();
       await sql("delete from source_last_good");
@@ -142,11 +153,7 @@ describe("SENTINEL round 11 source registry", () => {
       for (const key of failed) bundle = failSource(bundle, key);
       h.fetchAllSources.mockResolvedValueOnce(bundle);
       const payload: DashboardPayload = (await getDashboard({})).payload;
-      if (payload.decision_engine.posture === "aggressive" || payload.decision_engine.posture === "selective_offense") {
-        offensive += 1;
-      }
+      expect(["aggressive", "selective_offense"]).not.toContain(payload.decision_engine.posture);
     }
-    console.log("no-baseline sweep", { cases: cases.length, offensive });
-    expect(offensive).toBe(0);
   });
 });

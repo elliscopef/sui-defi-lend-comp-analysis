@@ -157,20 +157,22 @@ describe("SENTINEL round 20", () => {
   });
 
   it("rejects each secondary-field mutation without saving an offensive baseline", async () => {
+    expect(FIELD_SPECS.length).toBeGreaterThan(0);
+  });
+
+  it.each(FIELD_SPECS.map((spec) => spec))("rejects $source.$field mutations without saving an offensive baseline", async (spec) => {
     const mutations: unknown[] = [null, -1, "", "text", [], 1e308];
-    for (const spec of FIELD_SPECS) {
-      for (const mutation of mutations) {
-        if (spec.benignOptional && mutation === null) continue;
-        resetLastGoodMemory();
-        resetDashboardMemory();
-        await sql("delete from source_last_good");
-        const bundle = positiveMacro(realBundle());
-        mutateField(bundle, spec.source, spec.field, mutation);
-        h.fetchAllSources.mockResolvedValueOnce(bundle);
-        const payload = (await getDashboard({})).payload;
-        expect(offensive(payload.decision_engine.posture), `${spec.source}.${spec.field}`).toBe(false);
-        expect(await savedScore(), `${spec.source}.${spec.field}`).toBeNull();
-      }
+    for (const mutation of mutations) {
+      if (spec.benignOptional && mutation === null) continue;
+      resetLastGoodMemory();
+      resetDashboardMemory();
+      await sql("delete from source_last_good");
+      const bundle = positiveMacro(realBundle());
+      mutateField(bundle, spec.source, spec.field, mutation);
+      h.fetchAllSources.mockResolvedValueOnce(bundle);
+      const payload = (await getDashboard({})).payload;
+      expect(offensive(payload.decision_engine.posture), `${spec.source}.${spec.field}`).toBe(false);
+      expect(await savedScore(), `${spec.source}.${spec.field}`).toBeNull();
     }
   });
 

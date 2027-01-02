@@ -26,16 +26,43 @@ export function dedupeKeyed<T>(
   return { ok: true, rows: out };
 }
 
-function canonical(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonical);
-  if (!value || typeof value !== "object") return value;
+function writeCanonical(value: unknown, parts: string[]): void {
+  if (value === null || typeof value !== "object") {
+    parts.push(JSON.stringify(value) ?? "null");
+    return;
+  }
+  if (Array.isArray(value)) {
+    parts.push("[");
+    for (let i = 0; i < value.length; i++) {
+      if (i) parts.push(",");
+      writeCanonical(value[i], parts);
+    }
+    parts.push("]");
+    return;
+  }
   const record = value as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  for (const key of Object.keys(record).sort()) out[key] = canonical(record[key]);
-  return out;
+  const keys = Object.keys(record).sort();
+  parts.push("{");
+  for (let i = 0; i < keys.length; i++) {
+    if (i) parts.push(",");
+    parts.push(JSON.stringify(keys[i]), ":");
+    writeCanonical(record[keys[i]], parts);
+  }
+  parts.push("}");
 }
+
+const fingerprintCache = new WeakMap<object, string>();
 
 /** Key order does not change the fingerprint. */
 export function stableFingerprint(value: unknown): string {
-  return JSON.stringify(canonical(value));
+  if (value && typeof value === "object") {
+    const cached = fingerprintCache.get(value);
+    if (cached !== undefined) return cached;
+    const parts: string[] = [];
+    writeCanonical(value, parts);
+    const fingerprint = parts.join("");
+    fingerprintCache.set(value, fingerprint);
+    return fingerprint;
+  }
+  return JSON.stringify(value ?? null);
 }
