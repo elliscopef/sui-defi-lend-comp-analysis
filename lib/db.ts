@@ -194,6 +194,11 @@ export async function closeLocalDbForTests(): Promise<void> {
   cache.dbClosing = false;
 }
 
+export async function sqlExecForTests(text: string): Promise<void> {
+  if (process.env.VITEST !== "true") throw new Error("sql exec is test-only");
+  await localQuery(text, [], "exec");
+}
+
 export async function resetLocalDbForTests(): Promise<void> {
   if ((process.env.DATABASE_URL?.trim() ?? "") !== "") {
     await sql("delete from source_last_good");
